@@ -1,6 +1,6 @@
 // !whoami [@user] — what the bot knows about you (or someone else): identity, bot roles,
 // and (in a guild) member info.
-import type { PermissionString } from '@fluxerjs/core';
+import type { PermissionString, User } from '@fluxerjs/core';
 import type { Command, PluginFactory } from 'bitbot';
 
 // Permissions worth calling out; the full list is long and mostly noise.
@@ -34,7 +34,7 @@ const plugin: PluginFactory = (bot) => {
       // Accept a mention or a raw user ID; default to the caller.
       const targetId = target ? (parseUserMention(target) ?? (/^\d+$/.test(target) ? target : null)) : message.author.id;
       if (!targetId) return ctx.usage();
-      let user;
+      let user: User;
       try {
         // Fetch so flags are always present (gateway users can be partial).
         user = await message.client.users.fetch(targetId);

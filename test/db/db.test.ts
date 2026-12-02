@@ -4,21 +4,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { sql } from 'kysely';
-import { describeUrl, migrate, openDb, setDb, type Db } from './index.js';
+import { describeUrl, migrate, openDb, setDb, type Db } from '../../src/db/index.js';
 
 /*
  * Runs against TEST_DATABASE_URL (default: in-memory SQLite), so CI can run it on Postgres as well.
  *   TEST_DATABASE_URL=postgres://bitbot:bitbot@localhost:5432/bitbot pnpm test
  */
 const url = process.env.TEST_DATABASE_URL || 'sqlite::memory:';
-const { createStore } = await import('../store.js');
-const settings = await import('../settings.js');
+const { createStore } = await import('../../src/store.js');
+const settings = await import('../../src/settings.js');
 
 let db: Db;
 before(async () => {
   db = openDb(url);
   if (url.startsWith('postgres')) {
-    await sql`drop table if exists settings, kv, audit_log, guilds, timers, plugin_repos, plugins_enabled, plugin_approvals, kysely_migration, kysely_migration_lock cascade`.execute(db);
+    await sql`drop table if exists settings, kv, audit_log, guilds, timers, plugin_repos, plugins_enabled, plugin_approvals, kysely_migration, kysely_migration_lock cascade`.execute(
+      db,
+    );
   }
   await migrate(db);
   setDb(db);
@@ -34,8 +36,8 @@ test(`migrations apply and are idempotent (${describeUrl(url)})`, async () => {
   await db.deleteFrom('settings').execute();
 });
 
-const GUILD = '1562114954234953728';
-const OTHER = '1562114954234953729';
+const GUILD = '1000000000000000001';
+const OTHER = '1000000000000000002';
 
 test('settings: env > guild > bot-wide > default; secrets never stored', async () => {
   const defs = {
@@ -44,7 +46,7 @@ test('settings: env > guild > bot-wide > default; secrets never stored', async (
     flag: { type: 'boolean', description: 'x', required: true },
     token: { type: 'string', description: 'x', secret: true },
     greeting: { type: 'string', description: 'x', default: 'hi', perGuild: true },
-  } satisfies Record<string, import('../settings.js').SettingDef>;
+  } satisfies Record<string, import('../../src/settings.js').SettingDef>;
   assert.deepEqual(settings.defineSettings('test', defs), []);
   await settings.loadSettings();
   assert.deepEqual(settings.resolve('test', 'name'), { value: 'dflt', source: 'default', envName: 'TEST_NAME' });
@@ -112,12 +114,16 @@ test('settings: env > guild > bot-wide > default; secrets never stored', async (
   await settings.unsetSetting('test', 'name');
   assert.equal(settings.resolve('test', 'name').source, 'default');
   // A secret can't be per guild.
-  assert.match(settings.defineSettings('bad', { t: { type: 'string', description: 'x', secret: true, perGuild: true } }).join(), /secret can't be perGuild/);
+  assert.match(
+    settings.defineSettings('bad', { t: { type: 'string', description: 'x', secret: true, perGuild: true } }).join(),
+    /secret can't be perGuild/,
+  );
 });
 
 test('settings: url type', () => {
   assert.equal(settings.parseValue('url', ' https://example.com/help '), 'https://example.com/help');
-  for (const bad of ['example.com', 'javascript:alert(1)', 'ftp://x', '']) assert.throws(() => settings.parseValue('url', bad), /http\(s\) URL/, bad);
+  for (const bad of ['example.com', 'javascript:alert(1)', 'ftp://x', ''])
+    assert.throws(() => settings.parseValue('url', bad), /http\(s\) URL/, bad);
 });
 
 test('store: namespaced, per guild, JSON values, prefix listing is literal and case-sensitive', async () => {
@@ -131,8 +137,14 @@ test('store: namespaced, per guild, JSON values, prefix listing is literal and c
   assert.deepEqual(await a.get('user:1'), { n: 1 });
   assert.equal(await b.get('user:1'), 'other plugin');
   assert.equal(await a.get('missing'), undefined);
-  assert.deepEqual((await a.list('user:')).map((e) => e.key), ['user:1', 'user:2']); // not User:3, not user_%x
-  assert.deepEqual((await a.list('user_%')).map((e) => e.key), ['user_%x']); // % and _ are literal
+  assert.deepEqual(
+    (await a.list('user:')).map((e) => e.key),
+    ['user:1', 'user:2'],
+  ); // not User:3, not user_%x
+  assert.deepEqual(
+    (await a.list('user_%')).map((e) => e.key),
+    ['user_%x'],
+  ); // % and _ are literal
   await a.set('user:1', { n: 2 }); // upsert
   assert.deepEqual(await a.get('user:1'), { n: 2 });
 
@@ -142,7 +154,10 @@ test('store: namespaced, per guild, JSON values, prefix listing is literal and c
   await a.guild(OTHER).set('user:9', 'other guild');
   assert.equal(await g.get('user:1'), 'guild value');
   assert.deepEqual(await a.get('user:1'), { n: 2 });
-  assert.deepEqual((await g.list()).map((e) => e.key), ['user:1']);
+  assert.deepEqual(
+    (await g.list()).map((e) => e.key),
+    ['user:1'],
+  );
   await g.set('user:1', 'updated'); // upsert within the guild
   assert.equal(await g.get('user:1'), 'updated');
   await g.delete('user:1');
@@ -156,7 +171,7 @@ test('store: namespaced, per guild, JSON values, prefix listing is literal and c
 });
 
 test('store: per-user entries, and deleting everything about a user', async () => {
-  const { deleteUserData, userDataSummary } = await import('../store.js');
+  const { deleteUserData, userDataSummary } = await import('../../src/store.js');
   const U = '1234567890123456789';
   const a = createStore('plugin-a');
   await a.user(U).set('xp', 10);
@@ -178,15 +193,24 @@ test('store: per-user entries, and deleting everything about a user', async () =
 });
 
 test('audit log: written, read newest first, per guild; a failed write never throws', async () => {
-  const { audit, recentAudit } = await import('../audit.js');
+  const { audit, recentAudit } = await import('../../src/audit.js');
   await audit('admin', { action: 'setting.set', actor: { id: '1', username: 'yalc' }, target: 'core.status', details: { value: 'hi' } });
   await new Promise((r) => setTimeout(r, 5));
   await audit('modlog', { action: 'ban', actor: { id: '2', username: 'chris' }, guildId: GUILD, target: '3' });
   const all = await recentAudit();
-  assert.deepEqual(all.map((r) => r.action), ['ban', 'setting.set']);
-  assert.deepEqual(JSON.parse(all[1].details), { value: 'hi' });
-  assert.deepEqual((await recentAudit({ guildId: GUILD })).map((r) => r.source), ['modlog']);
-  assert.deepEqual((await recentAudit({ guildId: '' })).map((r) => r.source), ['admin']);
+  assert.deepEqual(
+    all.map((r) => r.action),
+    ['ban', 'setting.set'],
+  );
+  assert.deepEqual(JSON.parse(all[1]!.details), { value: 'hi' });
+  assert.deepEqual(
+    (await recentAudit({ guildId: GUILD })).map((r) => r.source),
+    ['modlog'],
+  );
+  assert.deepEqual(
+    (await recentAudit({ guildId: '' })).map((r) => r.source),
+    ['admin'],
+  );
   setDb(null); // no database: the write fails, is logged, and doesn't throw
   await audit('admin', { action: 'x' });
   setDb(db);
@@ -194,7 +218,7 @@ test('audit log: written, read newest first, per guild; a failed write never thr
 
 test('settings: pattern and env-less settings (the prefix)', async () => {
   const problems = settings.defineSettings('pat', {
-    prefix: { type: 'string', description: 'x', default: '!', env: false, perGuild: true, pattern: '^\\S{1,8}$' },
+    prefix: { type: 'string', description: 'x', default: '!', env: false, perGuild: true, pattern: '\\S{1,8}' },
   });
   assert.deepEqual(problems, []);
   process.env.PAT_PREFIX = '??'; // no env variable for it: ignored
@@ -204,7 +228,10 @@ test('settings: pattern and env-less settings (the prefix)', async () => {
   await assert.rejects(settings.setSetting('pat', 'prefix', 'two words', 't', GUILD), /isn't allowed here/);
   assert.equal(await settings.setSetting('pat', 'prefix', '??', 't', GUILD), '??');
   assert.equal(settings.getSetting('pat', 'prefix', GUILD), '??');
-  assert.match(settings.defineSettings('pat2', { p: { type: 'string', description: 'x', pattern: '(' } }).join(), /isn't a valid regular expression/);
+  assert.match(
+    settings.defineSettings('pat2', { p: { type: 'string', description: 'x', pattern: '(' } }).join(),
+    /isn't a valid regular expression/,
+  );
   // A secret's bad env value isn't quoted (the problem goes to the console and the log channel).
   process.env.SEC_TOKEN = 'hunter2 oops';
   const secret = settings.defineSettings('sec', { token: { type: 'string', description: 'x', secret: true, pattern: '^\\S+$' } }).join();
@@ -213,8 +240,36 @@ test('settings: pattern and env-less settings (the prefix)', async () => {
   assert.doesNotMatch(secret, /hunter2/);
 });
 
+test('settings: patterns match the whole value; defaults are checked; stored values that no longer fit are ignored', async () => {
+  // Unanchored as written, matched as a whole: "abc" alone, not "xabcx".
+  settings.defineSettings('anch', { k: { type: 'string', description: 'x', pattern: 'abc|def' } });
+  await assert.rejects(settings.setSetting('anch', 'k', 'xabcx', 't'), /isn't allowed here/);
+  assert.equal(await settings.setSetting('anch', 'k', 'def', 't'), 'def');
+
+  const bad = settings.defineSettings('defs', {
+    n: { type: 'number', description: 'x', default: 'abc' as never },
+    i: { type: 'id', description: 'x', default: 'not-an-id' },
+    p: { type: 'string', description: 'x', default: 'two words', pattern: '\\S+' },
+    ok: { type: 'boolean', description: 'x', default: false },
+  });
+  assert.equal(bad.length, 3);
+  assert.match(bad.join('\n'), /n: the default "abc" isn't a valid number/);
+  assert.match(bad.join('\n'), /p: the default "two words" isn't a valid string matching/);
+
+  // A plugin's v1 stored a string; v2 declares a number: the old value is ignored, not returned as a string.
+  settings.defineSettings('ver', { limit: { type: 'string', description: 'x' } });
+  await settings.setSetting('ver', 'limit', 'lots', 't');
+  settings.defineSettings('ver', { limit: { type: 'number', description: 'x', default: 5 } });
+  assert.deepEqual([settings.getSetting('ver', 'limit'), settings.resolve('ver', 'limit').source], [5, 'default']);
+  await settings.loadSettings(); // and the same after a restart
+  assert.equal(settings.getSetting('ver', 'limit'), 5);
+
+  settings.forgetSettings('ver');
+  assert.ok(!settings.scopes().includes('ver'));
+});
+
 test('cooldowns over a minute survive a restart (stored in timers)', async () => {
-  const { loadCooldowns, resetCooldowns, takeCooldown } = await import('../cooldown.js');
+  const { loadCooldowns, resetCooldowns, takeCooldown } = await import('../../src/cooldown.js');
   resetCooldowns();
   const now = Date.now();
   const daily = { seconds: 86_400, per: 'guild' } as const;
@@ -227,7 +282,10 @@ test('cooldowns over a minute survive a restart (stored in timers)', async () =>
   refunded.release(); // never stored
   await new Promise((r) => setTimeout(r, 50)); // the write is fire-and-forget
   const rows = await db.selectFrom('timers').selectAll().execute();
-  assert.deepEqual(rows.map((r) => [r.key, r.kind, r.owner, r.guild_id]), [[`cooldown:g:${GUILD}:lotto`, 'cooldown', 'local/lotto', GUILD]]);
+  assert.deepEqual(
+    rows.map((r) => [r.key, r.kind, r.owner, r.guild_id]),
+    [[`cooldown:g:${GUILD}:lotto`, 'cooldown', 'local/lotto', GUILD]],
+  );
 
   resetCooldowns(); // "restart"
   await loadCooldowns(now + 1000);
@@ -238,19 +296,28 @@ test('cooldowns over a minute survive a restart (stored in timers)', async () =>
 });
 
 test('guilds: synced from the complete list at Ready; an empty list never marks everything as left', async () => {
-  const { syncGuilds } = await import('../guilds.js');
+  const { syncGuilds } = await import('../../src/guilds.js');
   await db.deleteFrom('guilds').execute();
   // First start with existing guilds, no GuildCreate: they're recorded.
-  await syncGuilds([{ id: '1', name: 'one' }, { id: '2', name: 'two' }]);
+  await syncGuilds([
+    { id: '1', name: 'one' },
+    { id: '2', name: 'two' },
+  ]);
   const first = await db.selectFrom('guilds').selectAll().orderBy('guild_id').execute();
-  assert.deepEqual(first.map((r) => [r.guild_id, r.name, r.left_at]), [['1', 'one', ''], ['2', 'two', '']]);
+  assert.deepEqual(
+    first.map((r) => [r.guild_id, r.name, r.left_at]),
+    [
+      ['1', 'one', ''],
+      ['2', 'two', ''],
+    ],
+  );
 
   // Next start: guild 2 removed the bot while it was offline; guild 1 is in an outage (stub, no name).
   assert.deepEqual(await syncGuilds([{ id: '1' }]), ['2']);
   const second = await db.selectFrom('guilds').selectAll().orderBy('guild_id').execute();
-  assert.equal(second[0].name, 'one'); // a stub doesn't blank the name
-  assert.equal(second[0].joined_at, first[0].joined_at); // still the same stay
-  assert.notEqual(second[1].left_at, '');
+  assert.equal(second[0]!.name, 'one'); // a stub doesn't blank the name
+  assert.equal(second[0]!.joined_at, first[0]!.joined_at); // still the same stay
+  assert.notEqual(second[1]!.left_at, '');
 
   // An empty list while guilds are recorded: skipped, nothing marked.
   assert.deepEqual(await syncGuilds([]), []);

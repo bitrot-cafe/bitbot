@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path';
 import { UserFlagsBits, type Client, type User } from '@fluxerjs/core';
 import { parse } from 'yaml';
 import { appRoot, readEnv } from './config.js';
+import { isId, isName } from './checks.js';
 
 /*
  * Bot-wide roles, from permissions.yaml: who may administer the bot itself. Operator-owned, read once at
@@ -31,8 +32,6 @@ let applicationOwnerId: string | null = null;
 /** The application owner (always root), once looked up at Ready; null before. */
 export const ownerId = () => applicationOwnerId;
 
-const ROLE_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
-
 /** Parse permissions.yaml's text. Throws one readable message listing every problem. */
 export function parsePermissions(text: string, source = 'permissions.yaml'): Map<string, RoleDef> {
   const problems: string[] = [];
@@ -50,7 +49,7 @@ export function parsePermissions(text: string, source = 'permissions.yaml'): Map
     problems.push('"roles" must be a mapping of role name → { users, staff }');
   } else {
     for (const [name, raw] of Object.entries(list)) {
-      if (!ROLE_NAME.test(name)) {
+      if (!isName(name)) {
         problems.push(`role "${name}": names are lower case letters, digits and "-"`);
         continue;
       }
@@ -68,7 +67,7 @@ export function parsePermissions(text: string, source = 'permissions.yaml'): Map
         for (const u of users) {
           // IDs are bigger than YAML (JavaScript) numbers can hold exactly: an unquoted one is already wrong.
           if (typeof u === 'number') problems.push(`role "${name}": quote user IDs ("${u}" may already have lost digits)`);
-          else if (typeof u !== 'string' || !/^\d{1,25}$/.test(u)) problems.push(`role "${name}": "${String(u)}" isn't a user ID`);
+          else if (typeof u !== 'string' || !isId(u)) problems.push(`role "${name}": "${String(u)}" isn't a user ID`);
           else ids.add(u);
         }
       }
@@ -149,8 +148,7 @@ export type Who = Pick<User, 'id'> & { flags?: User['flags'] | null; client?: Pi
 // A user's roles, cached briefly: !help checks every command, and the staff flag can need a fetch.
 const cache = new Map<string, { roles: Set<string>; until: number }>();
 const CACHE_MS = 30_000;
-
-
+let lastSweep = 0;
 
 /** Every bot role the user holds. root implies all of them. */
 export async function rolesOf(user: Who): Promise<Set<string>> {
@@ -170,12 +168,23 @@ async function resolveRoles(user: Who): Promise<{ held: Set<string>; certain: bo
   let certain = true;
   let staff = false;
   if ([...roles.values()].some((r) => r.staff)) {
-    staff = await hasStaffFlag(user).catch(() => ((certain = false), false));
+    staff = await hasStaffFlag(user).catch(() => {
+      certain = false;
+      return false;
+    });
   }
   for (const [name, def] of roles) if (def.users.has(user.id) || (def.staff && staff)) held.add(name);
   if (user.id === applicationOwnerId) held.add('root');
   if (held.has('root')) for (const name of [...BUILTIN_ROLES, ...roles.keys()]) held.add(name);
-  if (certain) cache.set(user.id, { roles: held, until: Date.now() + CACHE_MS });
+  if (certain) {
+    const now = Date.now();
+    // Expired entries are dropped now and then, so the cache doesn't grow with every user ever seen.
+    if (now - lastSweep > CACHE_MS) {
+      lastSweep = now;
+      for (const [id, entry] of cache) if (entry.until <= now) cache.delete(id);
+    }
+    cache.set(user.id, { roles: held, until: now + CACHE_MS });
+  }
   return { held, certain };
 }
 

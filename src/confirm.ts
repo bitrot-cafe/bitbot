@@ -1,16 +1,14 @@
-import { Events, type Client, type Message } from '@fluxerjs/core';
+import type { Client, Message } from '@fluxerjs/core';
+import { onReactions, sameEmoji } from './reactions.js';
 import { hasRole } from './roles.js';
 
 /*
  * Reaction-based yes/no prompts: post `text`, add ✅ ❌, and wait for an answer from someone allowed to
- * give it (the command's author, or any bot root). Uses raw reaction events (the library's collector drops
- * repeat reactions).
+ * give it (the command's author, or any bot root).
  */
 
 const YES = '✅';
 const NO = '❌';
-// Gateway emoji names may drop the variation selector (U+FE0F); compare without it.
-const same = (a: string | null | undefined, b: string) => (a ?? '').replace(/️/g, '') === b.replace(/️/g, '');
 
 type AskOptions = {
   client: Client;
@@ -42,25 +40,19 @@ export async function ask(text: string, { client, send, mayAnswer, timeoutMs = 1
     const done = (answer: boolean | null, by: string | null) => {
       if (settled) return;
       settled = true;
-      client.off(Events.MessageReactionAdd, onAdd);
-      client.off(Events.MessageReactionAddMany, onMany);
+      stop();
       clearTimeout(timer);
       resolve({ answer, by });
     };
-    const check = async (messageId: string, userId: string, emoji: string | null) => {
-      if (messageId !== prompt.id || userId === client.user?.id) return;
-      const yes = same(emoji, YES);
-      if (!yes && !same(emoji, NO)) return;
+    const check = async (userId: string, emoji: string | null) => {
+      if (userId === client.user?.id) return;
+      const yes = sameEmoji(emoji, YES);
+      if (!yes && !sameEmoji(emoji, NO)) return;
       if (!(await Promise.resolve(mayAnswer(userId)).catch(() => false))) return;
       done(yes, userId);
     };
-    const onAdd = (p: { messageId: string; userId: string; emoji: { name: string | null } }) =>
-      void check(p.messageId, p.userId, p.emoji.name);
-    const onMany = (p: { messageId: string; reactions: { userId: string; emoji: { name: string | null } }[] }) =>
-      p.reactions.forEach((r) => void check(p.messageId, r.userId, r.emoji.name));
     const timer = setTimeout(() => done(null, null), timeoutMs);
-    client.on(Events.MessageReactionAdd, onAdd);
-    client.on(Events.MessageReactionAddMany, onMany);
+    const stop = onReactions(client, prompt.id, (userId, emoji) => void check(userId, emoji));
   });
 
   await prompt.removeAllReactions().catch(() => {});

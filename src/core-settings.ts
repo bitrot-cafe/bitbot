@@ -2,18 +2,23 @@ import { readEnv } from './config.js';
 import { defineSettings, getSetting } from './settings.js';
 
 /*
- * The core's own settings (scope "core"). Each still honors its old environment variable, which then
- * takes precedence over the value stored in the database. A bad env value is fatal at startup (index.ts
- * checks coreSettingProblems); until then it's ignored, so logging can never throw.
+ * The core's own settings (scope "core"). Most have an environment variable (LOG_CHANNEL_ID, ...): set,
+ * it pins the value over what's stored in the database, which is how a deployment fixes a setting (see
+ * settings.ts). A bad env value is fatal at startup (index.ts checks coreSettingProblems); until then it's
+ * ignored, so logging can never throw.
  */
-const PREFIX_PATTERN = '^\\S{1,8}$';
+const PREFIX_PATTERN = '\\S{1,8}';
+// PREFIX in the environment is the prefix setting's default. A bad one is reported (fatal, like every
+// other bad environment value) in its own words, and '!' is declared instead so it's reported once.
+const envPrefix = readEnv('PREFIX');
+const badPrefix = envPrefix !== undefined && !new RegExp(`^(?:${PREFIX_PATTERN})$`, 'u').test(envPrefix);
 
 export const coreSettingProblems = defineSettings('core', {
   prefix: {
     type: 'string',
-    description: 'Command prefix. Each guild can have its own; mentioning the bot always works too.',
+    description: 'Command prefix (per guild: coming). Mentioning the bot always works too.',
     // PREFIX in the environment is the default rather than a pin, so guilds can still choose their own.
-    default: readEnv('PREFIX') ?? '!',
+    default: badPrefix ? '!' : (envPrefix ?? '!'),
     env: false,
     perGuild: true,
     pattern: PREFIX_PATTERN,
@@ -56,14 +61,7 @@ export const coreSettingProblems = defineSettings('core', {
   },
 });
 
-// PREFIX is the prefix setting's default, and defaults aren't checked by defineSettings: check it here,
-// so a bad value is fatal like every other bad environment value.
-{
-  const raw = readEnv('PREFIX');
-  if (raw !== undefined && !new RegExp(PREFIX_PATTERN, 'u').test(raw)) {
-    coreSettingProblems.push(`PREFIX: "${raw}" isn't a valid prefix (1 to 8 characters, no spaces)`);
-  }
-}
+if (badPrefix) coreSettingProblems.push(`PREFIX: "${envPrefix}" isn't a valid prefix (1 to 8 characters, no spaces)`);
 
 export const coreSettings = {
   /** The prefix in a guild (its own, else the bot-wide one); bot-wide for DMs. */

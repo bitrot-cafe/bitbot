@@ -1,6 +1,6 @@
 import type { Client, Message, PermissionString } from '@fluxerjs/core';
 import type { AuditEntry } from './audit.js';
-import type { EMOJI_DIMENSIONS, fetchLimits, getLimit } from './instance.js';
+import type { resolveLimit } from './instance.js';
 import type { createLogger, Logger } from './logger.js';
 import type { permissionLabel, permissionsIn } from './permissions.js';
 import type { canActOn, hasRole, hasStaffFlag } from './roles.js';
@@ -32,6 +32,12 @@ export type Command = {
   /** Refuse to run in DMs. */
   guildOnly?: boolean;
   /**
+   * Other names it answers to (`!version` for `!about`), at any depth: a subcommand's alias stands in for
+   * its own word (`!admin acc` for `!admin access`). Same rules as `name`; claiming a name or alias another
+   * plugin or the core has is a clash, like a name. Shown by !help.
+   */
+  aliases?: string[];
+  /**
    * How often it can be used. Seconds (per user), `{ seconds, per: 'user' | 'guild' | 'bot' }`, or a list
    * of those (all must allow it), e.g. once a day per guild: `{ seconds: 86_400, per: 'guild' }`.
    * 0: no cooldown. Unset: the plugin's default ("bitbot": { "cooldown": ... } in package.json), else the
@@ -46,10 +52,6 @@ export type Command = {
    * group: running the group shows its subcommands.
    */
   run?: (message: Message, args: string[], rest: string, ctx: CommandContext) => Promise<unknown>;
-  /** Set by the bot: every role required by this command and its parents. Don't set it yourself. */
-  requiredRoles?: string[];
-  /** Set by the bot: the plugin (folder id) the command comes from; undefined for the core. */
-  origin?: string;
 };
 
 /**
@@ -80,10 +82,12 @@ export type Plugin = {
   commands: Command[];
   /**
    * Runs once, after the bot first connects: register event listeners, start timers.
-   * A throw is logged and disables the plugin's setup, not the bot.
+   * A throw is logged; the plugin stays loaded (its commands work), only what setup didn't get to is
+   * missing. Over 30 s, the bot stops waiting for it (it keeps running). A listener you attach to the client that throws is logged under your plugin's
+   * name; the other listeners still run.
    */
   setup?: (ctx: PluginContext) => void | Promise<void>;
-  /** Runs on shutdown: clear timers, flush state. Keep it quick (shutdown is capped at a few seconds). */
+  /** Runs on shutdown, alongside the other plugins' stops: clear timers, flush state. Given 2 s. */
   stop?: () => void | Promise<void>;
 };
 
@@ -98,7 +102,7 @@ export type PluginConfig = {
 /** What setup receives. The same config, store and log are on the factory's `bot` object. */
 export type PluginContext = {
   client: Client;
-  /** Logger scoped to the plugin's folder name. */
+  /** Logger labelled as this plugin (by its path) in the log channel. */
   log: Logger;
   config: PluginConfig;
   /** Key/value storage, private to this plugin; .guild(id) and .user(id) narrow it (see Store). */
@@ -135,6 +139,8 @@ export type BotAPI = {
    * (EmbedBuilder, Events, parseUserMention, ...) instead of importing the package: a plugin folder
    * mounted outside the bot can't resolve it, and a second copy wouldn't match the core's objects.
    * Types are fine to import directly: `import type { Message } from '@fluxerjs/core'`.
+   * Its major version is part of the plugin API: bot API 0.x is fluxer.js 3.x, and moving to a new
+   * fluxer.js major is a breaking API change (`!about` shows the version in use).
    */
   fluxer: typeof import('@fluxerjs/core');
   /**
@@ -157,8 +163,12 @@ export type BotAPI = {
   permissionsIn: typeof permissionsIn;
   /** The link that adds the bot to a guild, with the permissions every loaded command needs: `bot.inviteUrl(message.client)`. */
   inviteUrl: (client: Client) => string;
-  /** Instance limits (fetched fresh) and fixed platform rules. */
-  limits: { fetch: typeof fetchLimits; get: typeof getLimit; emojiDimensions: typeof EMOJI_DIMENSIONS };
+  /**
+   * Resolve one of the instance's limits for a guild: `bot.resolveLimit((await client.fetchInstance()).limits,
+   * 'emoji_max_size', 512 * 1024, guild.features)`. An instance publishes only what differs from Fluxer's
+   * defaults, so pass Fluxer's default for the key as the fallback. fluxer.js fetches the rules; this applies them.
+   */
+  resolveLimit: typeof resolveLimit;
 };
 
 /**

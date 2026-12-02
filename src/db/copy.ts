@@ -21,7 +21,10 @@ export async function copyDatabase(fromUrl: string, toUrl: string, log: (line: s
     await migrate(to);
 
     for (const table of DATA_TABLES) {
-      const { n } = await to.selectFrom(table).select((eb) => eb.fn.countAll<number>().as('n')).executeTakeFirstOrThrow();
+      const { n } = await to
+        .selectFrom(table)
+        .select((eb) => eb.fn.countAll<number>().as('n'))
+        .executeTakeFirstOrThrow();
       if (Number(n) > 0) throw new Error(`Target table "${table}" isn't empty (${n} rows); refusing to overwrite`);
     }
 
@@ -30,14 +33,20 @@ export async function copyDatabase(fromUrl: string, toUrl: string, log: (line: s
       for (const table of DATA_TABLES) {
         const rows = await from.selectFrom(table).selectAll().execute();
         for (let i = 0; i < rows.length; i += BATCH) {
-          await trx.insertInto(table).values(rows.slice(i, i + BATCH) as never).execute();
+          await trx
+            .insertInto(table)
+            .values(rows.slice(i, i + BATCH) as never)
+            .execute();
         }
         counts[table] = rows.length;
       }
     });
 
     for (const table of DATA_TABLES) {
-      const { n } = await to.selectFrom(table).select((eb) => eb.fn.countAll<number>().as('n')).executeTakeFirstOrThrow();
+      const { n } = await to
+        .selectFrom(table)
+        .select((eb) => eb.fn.countAll<number>().as('n'))
+        .executeTakeFirstOrThrow();
       if (Number(n) !== counts[table]) throw new Error(`Row count mismatch in "${table}": copied ${counts[table]}, found ${n}`);
     }
     log(`Copied ${describeUrl(fromUrl)} (${backendOf(fromUrl)}) → ${describeUrl(toUrl)} (${backendOf(toUrl)}):`);

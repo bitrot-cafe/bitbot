@@ -1,6 +1,6 @@
 import * as fluxer from '@fluxerjs/core';
 import { coreSettings } from './core-settings.js';
-import { EMOJI_DIMENSIONS, fetchLimits, getLimit } from './instance.js';
+import { resolveLimit } from './instance.js';
 import { createLogger } from './logger.js';
 import { permissionLabel, permissionsIn } from './permissions.js';
 import { canActOn, hasRole, hasStaffFlag, rolesOf } from './roles.js';
@@ -14,6 +14,9 @@ import { API_VERSION } from './version.js';
 /**
  * The object a plugin's factory receives. `path` is its allowlist path (logs); `id` its bitbot.id
  * (settings scope, store namespace, audit source). Adding to it is adding to the plugin API: keep it small.
+ * The core doesn't wrap fluxer.js for its own sake (plugins have it as `fluxer`); a helper here earns its
+ * place by fixing a library quirk, enforcing a bot policy (canActOn, permissionsIn), or doing what the
+ * library lacks (resolveLimit). Plugin-specific data stays in the plugin.
  */
 export function botApiFor(path: string, id: string): BotAPI {
   const scope = id;
@@ -33,6 +36,6 @@ export function botApiFor(path: string, id: string): BotAPI {
     permissionLabel,
     permissionsIn,
     inviteUrl: botInviteUrl,
-    limits: { fetch: fetchLimits, get: getLimit, emojiDimensions: EMOJI_DIMENSIONS },
+    resolveLimit,
   };
 }

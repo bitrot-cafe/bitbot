@@ -1,6 +1,7 @@
 import { db } from './db/index.js';
 import { createLogger } from './logger.js';
-import type { Command, Cooldown, CooldownLimit } from './plugin.js';
+import type { Cooldown, CooldownLimit } from './plugin.js';
+import type { BotCommand } from './registry.js';
 
 /*
  * Command cooldowns. A command's cooldown is a number (seconds, per user), { seconds, per }, or a list of
@@ -8,7 +9,7 @@ import type { Command, Cooldown, CooldownLimit } from './plugin.js';
  *   per 'user'  — each user on their own (across guilds)
  *   per 'guild' — everyone in a guild shares it (a DM counts as the user's own)
  *   per 'bot'   — everyone everywhere shares it (e.g. to cap calls to a paid API)
- * Unset falls back to the plugin's default, then the bot's (core.cooldown); index.ts resolves that and
+ * Unset falls back to the plugin's default, then the bot's (core.cooldown); dispatch.ts resolves that and
  * exempts bot root and admins.
  *
  * Only a use that counts is charged. Taking a cooldown reserves the window before the command runs (so two
@@ -35,10 +36,11 @@ export function parseCooldown(raw: unknown): Cooldown {
   };
   const limits = Array.isArray(raw) ? raw.map(one) : [one(raw)];
   for (const l of limits) if (!Number.isFinite(l.seconds) || l.seconds < 0) throw new Error(`"${l.seconds}" isn't a number of seconds`);
-  return Array.isArray(raw) ? limits : limits[0];
+  return Array.isArray(raw) ? limits : limits[0]!;
 }
 
-export const limitsOf = (c: Cooldown): CooldownLimit[] => (Array.isArray(c) ? c : [typeof c === 'number' ? { seconds: c, per: 'user' as const } : c]).filter((l) => l.seconds > 0);
+export const limitsOf = (c: Cooldown): CooldownLimit[] =>
+  (Array.isArray(c) ? c : [typeof c === 'number' ? { seconds: c, per: 'user' as const } : c]).filter((l) => l.seconds > 0);
 
 const until = new Map<string, number>(); // bucket → ms
 const warned = new Map<string, Map<string, number>>(); // bucket → user → ms (told until then)
@@ -53,9 +55,7 @@ function bucketOf(limit: CooldownLimit, command: string, userId: string, guildId
 
 /** A reserved use: commit() when it counted, release() when it didn't. Calling either twice is harmless. */
 export type Reservation = { commit(): void; release(): void };
-export type CooldownCheck =
-  | ({ ok: true } & Reservation)
-  | { ok: false; seconds: number; per: CooldownLimit['per']; warn: boolean };
+export type CooldownCheck = ({ ok: true } & Reservation) | { ok: false; seconds: number; per: CooldownLimit['per']; warn: boolean };
 
 const NOTHING: Reservation = { commit() {}, release() {} };
 
@@ -66,7 +66,7 @@ const NOTHING: Reservation = { commit() {}, release() {} };
  */
 export function takeCooldown(
   who: { userId: string; guildId?: string | null },
-  command: Pick<Command, 'name' | 'origin'>,
+  command: Pick<BotCommand, 'name' | 'origin'>,
   cooldown: Cooldown,
   now = Date.now(),
 ): CooldownCheck {
@@ -93,7 +93,13 @@ export function takeCooldown(
     if (warn) users.set(who.userId, now + worst.left);
     return { ok: false, seconds: Math.ceil(worst.left / 1000), per: worst.per, warn };
   }
-  const reserved = buckets.map(({ limit, key }) => ({ limit, key, t: now + limit.seconds * 1000 }));
+  // Two limits can share a bucket (a per-guild limit used in a DM falls back to the user's): the longer wins.
+  const byKey = new Map<string, { limit: CooldownLimit; key: string; t: number }>();
+  for (const { limit, key } of buckets) {
+    const t = now + limit.seconds * 1000;
+    if (t > (byKey.get(key)?.t ?? 0)) byKey.set(key, { limit, key, t });
+  }
+  const reserved = [...byKey.values()];
   for (const r of reserved) until.set(r.key, r.t);
   let settled = false;
   return {

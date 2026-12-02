@@ -1,14 +1,14 @@
-import { Events, type EmbedBuilder, type Message } from '@fluxerjs/core';
+import type { EmbedBuilder, Message } from '@fluxerjs/core';
+import { onReactions, sameEmoji } from './reactions.js';
 
 /*
  * Reaction paging for an embed reply: ⬅️ / ➡️ turn the page, for whoever ran the command. Adding or
  * removing either reaction counts as a press, so it works without permission to clear the user's
- * reactions. Uses raw reaction events (the library's collector drops repeat reactions; see confirm.ts).
+ * reactions.
  */
 
 const PREV = '⬅️';
 const NEXT = '➡️';
-const same = (a: string | null | undefined, b: string) => (a ?? '').replace(/️/g, '') === b.replace(/️/g, '');
 
 /** Split items into pages of `size` (at least one page, possibly empty). */
 export function chunk<T>(items: T[], size: number): T[][] {
@@ -39,25 +39,20 @@ export async function paginate(
     return reply;
   }
 
-  const client = message.client;
-  const turn = (messageId: string, userId: string, emoji: string | null) => {
-    if (messageId !== reply.id || userId !== message.author.id) return;
-    const step = same(emoji, NEXT) ? 1 : same(emoji, PREV) ? -1 : 0;
-    if (!step) return;
-    page = (page + step + count) % count;
-    reply.edit({ embeds: [render(page, true)] }).catch(() => {});
-  };
-  type One = { messageId: string; userId: string; emoji: { name: string | null } };
-  const onOne = (p: One) => turn(p.messageId, p.userId, p.emoji.name);
-  const onMany = (p: { messageId: string; reactions: { userId: string; emoji: { name: string | null } }[] }) =>
-    p.reactions.forEach((r) => turn(p.messageId, r.userId, r.emoji.name));
-  client.on(Events.MessageReactionAdd, onOne);
-  client.on(Events.MessageReactionAddMany, onMany);
-  client.on(Events.MessageReactionRemove, onOne);
+  const stop = onReactions(
+    message.client,
+    reply.id,
+    (userId, emoji) => {
+      if (userId !== message.author.id) return;
+      const step = sameEmoji(emoji, NEXT) ? 1 : sameEmoji(emoji, PREV) ? -1 : 0;
+      if (!step) return;
+      page = (page + step + count) % count;
+      reply.edit({ embeds: [render(page, true)] }).catch(() => {});
+    },
+    { removals: true },
+  );
   setTimeout(() => {
-    client.off(Events.MessageReactionAdd, onOne);
-    client.off(Events.MessageReactionAddMany, onMany);
-    client.off(Events.MessageReactionRemove, onOne);
+    stop();
     reply.removeAllReactions().catch(() => {});
   }, timeoutMs).unref();
   return reply;

@@ -1,12 +1,15 @@
 import { EmbedBuilder } from '@fluxerjs/core';
+import { build } from './build.js';
+import { humanDuration } from './cooldown.js';
 import { adminGroup, adminModule } from './admin.js';
 import { rootGroup, rootModule } from './root.js';
 import { coreSettings } from './core-settings.js';
-import { sections, usageLine, whoCanUse } from './help.js';
+import { aliasesOf, sections, usageLine, whoCanUse } from './help.js';
 import { code } from './text.js';
 import { checkAccess } from './permissions.js';
 import type { Command } from './plugin.js';
-import { commands, modules, mounts, resolveCommand } from './registry.js';
+import { type BotCommand, commands, modules, mounts, plugins, resolveCommand } from './registry.js';
+import { API_VERSION } from './version.js';
 
 /*
  * The core's own commands, and the modules shown in help. Plugin loading is in loader.ts, which doesn't
@@ -17,16 +20,16 @@ import { commands, modules, mounts, resolveCommand } from './registry.js';
 
 const help: Command = {
   name: 'help',
-  description: 'List commands, or show a plugin\'s commands or one command\'s details.',
+  description: "List commands, or show a plugin's commands or one command's details.",
   usage: '[plugin | command]',
   botPermissions: ['EmbedLinks'],
   cooldown: 0, // browsing help (!help, !help access, ...) is normal use
   run: async (message, _args, query) => {
     const prefix = coreSettings.prefix(message.guildId);
-    const line = (c: Command) => usageLine(c, prefix);
+    const line = (c: BotCommand) => usageLine(c, prefix);
     // Only show what the caller can actually use here.
-    const usable = async (list: Command[]) => {
-      const ok: Command[] = [];
+    const usable = async (list: BotCommand[]) => {
+      const ok: BotCommand[] = [];
       for (const c of list) if ((await checkAccess(message, { ...c, botPermissions: [] })) === null) ok.push(c);
       return ok;
     };
@@ -36,7 +39,8 @@ const help: Command = {
     if (helpUrl) embed.setURL(helpUrl);
 
     const words = query ? query.split(/\s+/) : [];
-    const name = words.length ? (words[0].startsWith(prefix) ? words[0].slice(prefix.length) : words[0]).toLowerCase() : '';
+    const [first = ''] = words;
+    const name = (first.startsWith(prefix) ? first.slice(prefix.length) : first).toLowerCase();
     const resolved = name ? resolveCommand(name, words.slice(1)) : null;
     // A plugin by path (bitbot-plugins/addemote), id (addemote) or title. Ids are unique: duplicates
     // are disabled at load.
@@ -56,6 +60,15 @@ const help: Command = {
           { name: 'From', value: from?.title ?? 'Core', inline: true },
           { name: 'Who can use it', value: whoCanUse(command), inline: true },
         );
+      if (command.aliases?.length) {
+        embed.addFields({
+          name: 'Also as',
+          value: aliasesOf(command, prefix)
+            .map((a) => `\`${a}\``)
+            .join(', '),
+          inline: true,
+        });
+      }
       if (related.length) {
         embed.addFields({ name: `Also in ${from!.title}`, value: related.map((c) => `\`${line(c)}\``).join('\n') });
       }
@@ -83,16 +96,41 @@ const help: Command = {
     for (const s of all) {
       const list = await usable(s.commands);
       if (!list.length) continue;
-      const value = s.id !== 'core'
-        ? `${s.description ?? ''}\n\`${prefix}help ${s.key}\` · ${list.length} command${list.length === 1 ? '' : 's'}`.trim()
-        : list.map((c) => `\`${line(c)}\` — ${c.description}`).join('\n');
+      const value =
+        s.id !== 'core'
+          ? `${s.description ?? ''}\n\`${prefix}help ${s.key}\` · ${list.length} command${list.length === 1 ? '' : 's'}`.trim()
+          : list.map((c) => `\`${line(c)}\` — ${c.description}`).join('\n');
       embed.addFields({ name: s.title, value });
     }
     return message.reply({ embeds: [embed] });
   },
 };
 
-modules.push({ id: 'core', title: 'Core', commands: [help] }, rootModule, adminModule);
+const about: Command = {
+  name: 'about',
+  aliases: ['version', 'uptime'],
+  description: 'Which bitbot this is: version, uptime, guilds and plugins.',
+  botPermissions: ['EmbedLinks'],
+  run: async (message) => {
+    const up = process.uptime();
+    const since = Math.floor(Date.now() / 1000 - up);
+    const embed = new EmbedBuilder()
+      .setTitle(`${message.client.user?.username ?? 'bitbot'}`)
+      .setDescription('Running [bitbot](https://github.com/bitrot-cafe/bitbot), a plugin-based Fluxer bot (GPL-3.0).')
+      .addFields(
+        { name: 'Version', value: `\`${build.version}\`${build.commit === 'unknown' ? '' : ` @ \`${build.commit}\``}`, inline: true },
+        // <t:…:R> renders as "3 hours ago" in the reader's own time.
+        { name: 'Uptime', value: `${humanDuration(Math.floor(up))} (since <t:${since}:R>)`, inline: true },
+        { name: 'Guilds', value: String(message.client.guilds.size), inline: true },
+        { name: 'Plugins', value: `${plugins.length} loaded (API ${API_VERSION}, fluxer.js ${build.fluxer})`, inline: true },
+        { name: 'Prefix here', value: `\`${coreSettings.prefix(message.guildId)}\``, inline: true },
+      );
+    return message.reply({ embeds: [embed] });
+  },
+};
+
+modules.push({ id: 'core', title: 'Core', commands: [help, about] }, rootModule, adminModule);
+// Aliases aren't keys: lookup finds them, and corePaths includes them, so plugins can't claim them.
 for (const command of modules.flatMap((m) => m.commands)) commands.set(command.name, command);
 // Plugin commands that require root or admin are mounted under these groups (loader.ts).
 mounts.root = rootGroup;

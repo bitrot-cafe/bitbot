@@ -31,12 +31,13 @@ podman compose run --rm bot pnpm add <package>
 
 ## Commands
 
-The prefix is `!` by default (each guild can choose its own), and mentioning the bot always works:
+The prefix is `!` by default (choosing one per guild: coming), and mentioning the bot always works:
 `@Bitbot help`. Commands are grouped by who may use them.
 
 | Command | Who | Description |
 | ------- | --- | ----------- |
 | `!help [plugin \| command]` | everyone | What you can use here, or details for a plugin or command |
+| `!about` (also `!version`, `!uptime`) | everyone | Which bitbot this is: version and commit, uptime, guilds, plugins |
 | `!admin config …` | admin | Settings (see below) |
 | `!admin status <text\|reset>` | admin | Set the bot status |
 | `!admin audit [count]` | admin | Who changed what, newest first |
@@ -80,7 +81,7 @@ roles:
 - **Bootstrap settings** are read from the environment at startup and can't be changed from chat: the
   token, `FLUXER_INSTANCE`, `DATABASE_URL`, `PLUGINS_DIR`, `PERMISSIONS_FILE`, `SAFE_MODE`,
   `AUTO_INSTALL_LOCAL_DEPS`. See `.env.example`.
-  `PREFIX` is the default prefix; the prefix itself is a setting (`core.prefix`), so guilds can have their own.
+  `PREFIX` is the default prefix; the prefix itself is a setting (`core.prefix`; per guild: coming).
 - **Everything else is a setting in the database**, changed from chat by bot admins (root-only settings by root):
 
   | Command | What it does |
@@ -154,8 +155,19 @@ can answer, and ✅ loads it straight away. `AUTO_INSTALL_LOCAL_DEPS=true` skips
 **all disabled**, and the clash is reported to the log channel. `DEBUG=true` turns this off (first one
 loaded wins).
 
+**Crashes:** a plugin's errors are logged under its name and don't stop the bot: a failing command,
+setup or stop hook, and a failing event listener (the other listeners still run). A plugin whose import
+and factory take over 30 s isn't loaded; a setup taking over 30 s isn't waited for; each stop gets 2 s.
+An error nothing catches still restarts the bot, but is first recorded, with the plugin it came from
+(from the stack, else from which plugin started the timer or callback). A plugin blamed for 3 crashes
+within 10 minutes is **disabled** at the next start (logged, audited; re-enable it once fixed). 3 crashes
+that can't be traced to a plugin start the bot in safe mode, for that boot only. A plugin crashing the bot
+less often than that (about once every 5 minutes or slower) is never disabled: the logs name it each time.
+
 **Safe mode:** `SAFE_MODE=true` starts the bot with no plugins at all, so one that breaks the bot can be
-disabled from chat. Remove it and restart afterwards.
+disabled from chat. Remove it and restart afterwards. Not covered by any of the above, because plugins run
+in the bot's process: a plugin stuck in a synchronous loop, one that calls `process.exit`, or one that
+runs the bot out of memory. Safe mode is the way out of those.
 
 **Security:** bot root can make the bot run code from any HTTPS repo, and plugins run with the bot's token,
 its secrets and its database. Give root only to people who already have access to the host. Every add,
@@ -179,7 +191,7 @@ A plugin is a folder with a `package.json` that has a `"bitbot"` object, and an 
   "author": "JohnPluginman",
   "repository": "https://example.com/cool-plugin",
   "bitbot": {
-    "api": "0.4",
+    "api": "0.5",
     "id": "cool",
     "title": "Cool Plugin",
     "roles": ["cool-host"],
@@ -214,6 +226,7 @@ const plugin: PluginFactory = (bot) => ({
       name: 'cool',
       description: 'Does a cool thing.',
       usage: '[thing]', // optional, shown by !help
+      aliases: ['c'], // optional: other names (!c); they clash like names, and work on subcommands too
       botPermissions: ['AddReactions'], // checked before running, and added to the invite link
       userPermissions: [], // the caller must have these (implies server-only)
       requiredRole: undefined, // optional: a bot role; 'admin'/'root' mount it as !admin cool / !root cool
@@ -235,7 +248,7 @@ export default plugin;
 - **`bot`** gives `fluxer` (the `@fluxerjs/core` library, the same instance the bot uses), `config`,
   `store`, `log`, `audit`, `prefixFor(guildId)`, `inviteUrl(client)`, `hasRole`, `rolesOf`, `canActOn`
   (immunity: check it before acting on a user), `hasStaffFlag`, `permissionLabel`, `permissionsIn` and
-  `limits`. The full list is the `BotAPI` type in `src/plugin.ts`. Settings are readable in the factory too.
+  `resolveLimit` (an instance limit for a guild, from `client.fetchInstance()`). The full list is the `BotAPI` type in `src/plugin.ts`. Settings are readable in the factory too.
 - **`ctx`** (the 4th argument to `run`): `ctx.prefix` (this guild's), `ctx.usage(note?)` (reply with the
   standard usage line for bad input) and `ctx.refund()` (nothing happened, for a reason you've told the
   user). A use is charged against the cooldown only when it finishes without either and without throwing.
@@ -255,12 +268,19 @@ export default plugin;
 ### Plugin API versions
 
 The plugin API (the `bot` object and the plugin format) is versioned with the bot itself: its version is
-the bot's `major.minor`, currently **0.4** (`src/version.ts` reads it from `package.json`). From 1.0 on,
+the bot's `major.minor`, currently **0.5** (`src/version.ts` reads it from `package.json`). From 1.0 on,
 a minor release only adds to the API and a new major may break plugins. **While the bot is on 0.x,
 anything can change in any minor release**: plugins are best effort and may need updating. 0.4 changed
-the plugin format (metadata moved into package.json), so 0.3 plugins don't load until updated.
+the plugin format (metadata moved into package.json), so 0.3 plugins don't load until updated. 0.5
+replaced `bot.limits` with `bot.resolveLimit`, and took the bot-set `origin` and `requiredRoles` off
+`Command`.
 
-`"api": "0.4"` means "0.4 or later, within 0.x". The bot checks this **before running any of the plugin's
+**fluxer.js is part of the API.** Plugins get the library itself (`bot.fluxer`, and its types), so its
+major version is part of the contract: bot API 0.x means **fluxer.js 3.x**. Moving to a new fluxer.js
+major is a breaking API change (a major bump from 1.0 on; called out in the release notes on 0.x), never
+a routine dependency update. `!about` shows the fluxer.js version in use.
+
+`"api": "0.5"` means "0.5 or later, within 0.x". The bot checks this **before running any of the plugin's
 code**:
 
 | Plugin declares | Result |

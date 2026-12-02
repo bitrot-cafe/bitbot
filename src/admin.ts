@@ -22,7 +22,7 @@ const status: Command = {
   name: 'status',
   description: 'Set the bot status (placeholders {prefix}, {guilds}), or reset it to the default. Stored in the database.',
   usage: '<text|reset>',
-  run: async (message, args, rest, ctx) => {
+  run: async (message, _args, rest, ctx) => {
     if (!rest) return ctx.usage();
     const text = rest === 'reset' ? null : rest;
     try {
@@ -36,7 +36,6 @@ const status: Command = {
   },
 };
 
-
 /** Root-only settings (immunity: an admin can't change what's reserved for root). Throws a readable reason. */
 async function checkRootOnly(message: { author: Parameters<typeof hasRole>[0] }, scope: string, key: string) {
   if (definitionsOf(scope)[key]?.rootOnly && !(await hasRole(message.author, 'root'))) {
@@ -46,7 +45,7 @@ async function checkRootOnly(message: { author: Parameters<typeof hasRole>[0] },
 
 const config: Command = {
   name: 'config',
-  description: 'Show settings: all scopes, or one scope (core, or a plugin by short id).',
+  description: 'Show settings: all scopes, or one scope (core, or a plugin by its id).',
   usage: '[scope]',
   botPermissions: ['EmbedLinks'],
   run: async (message, [scope]) => {
@@ -60,8 +59,14 @@ const config: Command = {
     if (!scopes().includes(scope)) return message.reply(`No settings scope ${code(scope)}. See \`${px(message)}admin config\`.`);
     const embed = new EmbedBuilder().setTitle(`Settings: ${scope}`);
     for (const s of describeScope(scope).slice(0, 25)) {
-      const value = s.display === undefined ? '—' : code(s.display.length > 200 ? `${s.display.slice(0, 200)}…` : s.display);
-      const tags = [sourceLabel(s), s.def.secret ? 'secret' : '', s.def.restart ? 'restart to apply' : '', s.def.rootOnly ? 'root only' : '', s.source === 'env' ? `\`${s.envName}\`` : '']
+      const value = s.display === undefined ? '—' : code(s.display, 200);
+      const tags = [
+        sourceLabel(s),
+        s.def.secret ? 'secret' : '',
+        s.def.restart ? 'restart to apply' : '',
+        s.def.rootOnly ? 'root only' : '',
+        s.source === 'env' ? `\`${s.envName}\`` : '',
+      ]
         .filter(Boolean)
         .join(' · ');
       embed.addFields({ name: `${s.missing ? '⚠️ ' : ''}${s.key}`, value: `${value} (${tags})\n${s.def.description}` });
@@ -101,7 +106,9 @@ const config: Command = {
           await unsetSetting(scope, key);
           log.notice(`Setting ${scope}.${key} reset by ${who(message)}`);
           await record(message, 'setting.unset', `${scope}.${key}`);
-          return message.reply(`Removed **${scope}.${key}**; it's back to ${resolve(scope, key).source === 'env' ? 'the environment value' : 'its default'}.`);
+          return message.reply(
+            `Removed **${scope}.${key}**; it's back to ${resolve(scope, key).source === 'env' ? 'the environment value' : 'its default'}.`,
+          );
         } catch (error) {
           return message.reply(`Couldn't unset it: ${(error as Error).message}`);
         }
@@ -109,7 +116,6 @@ const config: Command = {
     },
   ],
 };
-
 
 const auditCmd: Command = {
   name: 'audit',
@@ -133,7 +139,6 @@ const auditCmd: Command = {
     return message.reply(text);
   },
 };
-
 
 /** The !admin group. Exported so plugins' admin commands can be mounted under it. */
 export const adminGroup: Command = {

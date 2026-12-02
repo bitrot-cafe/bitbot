@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 import { db } from './db/index.js';
 import { NONE } from './db/schema.js';
+import { isId } from './checks.js';
 
 /*
  * Key/value storage for plugins, namespaced per plugin (its bitbot.id). Values are JSON-serializable.
@@ -26,22 +27,28 @@ export type Store = {
   user(userId: string): Store;
 };
 
-const isId = (id: string) => /^\d{1,25}$/.test(id);
-
 export function createStore(namespace: string, guildId = NONE, userId = NONE): Store {
-  const rows = () =>
-    db().selectFrom('kv').where('namespace', '=', namespace).where('guild_id', '=', guildId).where('user_id', '=', userId);
+  const rows = () => db().selectFrom('kv').where('namespace', '=', namespace).where('guild_id', '=', guildId).where('user_id', '=', userId);
   return {
     async get(key) {
       const row = await rows().select('value').where('key', '=', key).executeTakeFirst();
       return row ? JSON.parse(row.value) : undefined;
     },
     async set(key, value) {
-      const row = { namespace, guild_id: guildId, user_id: userId, key, value: JSON.stringify(value), updated_at: new Date().toISOString() };
+      const row = {
+        namespace,
+        guild_id: guildId,
+        user_id: userId,
+        key,
+        value: JSON.stringify(value),
+        updated_at: new Date().toISOString(),
+      };
       await db()
         .insertInto('kv')
         .values(row)
-        .onConflict((oc) => oc.columns(['namespace', 'guild_id', 'user_id', 'key']).doUpdateSet({ value: row.value, updated_at: row.updated_at }))
+        .onConflict((oc) =>
+          oc.columns(['namespace', 'guild_id', 'user_id', 'key']).doUpdateSet({ value: row.value, updated_at: row.updated_at }),
+        )
         .execute();
     },
     async delete(key) {

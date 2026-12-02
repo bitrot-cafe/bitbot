@@ -9,4 +9,4 @@ plugins
 public
 data
 secrets
-HANDOFF.md
+.tmp

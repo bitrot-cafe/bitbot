@@ -11,7 +11,7 @@ export const NONE = '';
 
 export type SettingsTable = {
   guild_id: string;
-  /** "core", or a plugin's short id. */
+  /** "core", or a plugin's id (bitbot.id). */
   scope: string;
   key: string;
   /** JSON-encoded value. */
@@ -22,7 +22,7 @@ export type SettingsTable = {
 };
 
 export type KvTable = {
-  /** A plugin's short id. */
+  /** A plugin's id (bitbot.id). */
   namespace: string;
   guild_id: string;
   /** The user the entry is about, so "everything about this user" can be found and deleted. */
@@ -43,7 +43,7 @@ export type AuditLogTable = {
   /** Who did it ('' for the bot itself), and their name at the time. */
   actor_id: string;
   actor: string;
-  /** "core", "admin", or a plugin's short id. */
+  /** "core", "admin", "root", or a plugin's id (bitbot.id). */
   source: string;
   /** e.g. "setting.set", "plugin.enable". */
   action: string;
@@ -70,7 +70,7 @@ export type GuildsTable = {
 export type TimersTable = {
   key: string;
   kind: string;
-  /** "core", or a plugin's folder id. */
+  /** "core", or the plugin's path (cooldowns: the command's origin). */
   owner: string;
   guild_id: string;
   due_at: string;
@@ -103,7 +103,7 @@ export type PluginsEnabledTable = {
 /** Dependency installs root approved (0002): asked again only when the plugin's lockfile changes. */
 export type PluginApprovalsTable = {
   path: string;
-  /** sha256 of the plugin's package-lock.json. */
+  /** sha256 of the plugin's package-lock.json and the install scripts it allows (deps.ts). */
   lock_hash: string;
   approved_at: string;
   approved_by: string | null;
@@ -121,4 +121,13 @@ export type Database = {
 };
 
 /** Tables holding data (copied by db:copy), in dependency order. */
-export const DATA_TABLES = ['settings', 'kv', 'audit_log', 'guilds', 'timers', 'plugin_repos', 'plugins_enabled', 'plugin_approvals'] as const satisfies readonly (keyof Database)[];
+export const DATA_TABLES = [
+  'settings',
+  'kv',
+  'audit_log',
+  'guilds',
+  'timers',
+  'plugin_repos',
+  'plugins_enabled',
+  'plugin_approvals',
+] as const satisfies readonly (keyof Database)[];

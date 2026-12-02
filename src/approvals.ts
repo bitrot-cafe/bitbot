@@ -22,7 +22,12 @@ const WAIT_MS = 6 * 3_600_000;
 /** Approve a plugin's lockfile, install it and load the plugin now. Returns why it didn't load, or null. */
 export async function approveAndLoad(folder: PluginFolder, info: DepsInfo, by: { id: string; username: string }, client: Client) {
   await approve(folder.path, info.lockHash, `${by.username} (${by.id})`);
-  await audit('root', { action: 'plugin.approve', actor: by, target: folder.path, details: { lockHash: info.lockHash, packages: info.total, scripts: info.allowed } });
+  await audit('root', {
+    action: 'plugin.approve',
+    actor: by,
+    target: folder.path,
+    details: { lockHash: info.lockHash, packages: info.total, scripts: info.allowed },
+  });
   log.notice(`Dependencies of ${folder.path} approved by ${by.username} (${by.id})`);
   return loadLate(folder, client);
 }
@@ -47,9 +52,12 @@ export async function askApprovals(client: Client) {
   if (!awaitingApproval.size) return;
   const send = await promptTarget(client);
   if (!send) {
-    log.warn(`${awaitingApproval.size} plugin(s) wait for their dependencies to be approved, and there's no log channel or owner to ask: use \`root plugins approve <path>\``, {
-      plugins: [...awaitingApproval.keys()],
-    });
+    log.warn(
+      `${awaitingApproval.size} plugin(s) wait for their dependencies to be approved, and there's no log channel or owner to ask: use \`root plugins approve <path>\``,
+      {
+        plugins: [...awaitingApproval.keys()],
+      },
+    );
     return;
   }
   // One prompt per plugin, in parallel: each can be answered on its own.
@@ -77,7 +85,11 @@ export async function askApprovals(client: Client) {
         }
         await prompt.edit({ content: `\`${folder.path}\`: installing…` });
         const failed = await approveAndLoad(folder, info, actor, client);
-        return prompt.edit({ content: failed ? `\`${folder.path}\`: approved, but it didn't load: ${failed.reason}${refusedNote(failed)}` : `\`${folder.path}\`: approved and loaded.` });
+        return prompt.edit({
+          content: failed
+            ? `\`${folder.path}\`: approved, but it didn't load: ${failed.reason}${refusedNote(failed)}`
+            : `\`${folder.path}\`: approved and loaded.`,
+        });
       } catch (error) {
         log.error(`Couldn't ask about ${folder.path}'s dependencies`, error);
       }

@@ -5,7 +5,7 @@
   "description": "Check that the bot is up. Enabled on a new bot; root can disable it (root plugins disable ping).",
   "author": "bitbot",
   "bitbot": {
-    "api": "0.4",
+    "api": "0.5",
     "id": "ping",
     "title": "Ping"
   }

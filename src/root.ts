@@ -1,12 +1,12 @@
 import { EmbedBuilder } from '@fluxerjs/core';
 import { px, recorder, sourceLabel, who } from './admin-util.js';
-import { code } from './text.js';
+import { clip, code, fitMessage, oneLine, PROMPT_MAX } from './text.js';
 import { approveAndLoad, refusedNote } from './approvals.js';
 import { loadLate } from './loader.js';
 import { confirm } from './confirm.js';
 import { chunk, paginate } from './paginate.js';
 import { approve, depsState, describeDeps, isApproved } from './deps.js';
-import { safeMode } from './config.js';
+import { safeMode, safeModeReason } from './config.js';
 import { coreSettings } from './core-settings.js';
 import { usageLine, writeHelpPage } from './help.js';
 import { restart } from './lifecycle.js';
@@ -28,6 +28,7 @@ import {
   removeRepo,
   repoRows,
   startAdd,
+  type PendingUpdate,
   type PluginFolder,
 } from './repos.js';
 import { describeScope, resolve, setSetting } from './settings.js';
@@ -47,13 +48,13 @@ function compatList(found: { path: string; api?: string; problem?: string }[]) {
   if (!found.length) return '  **no plugins**';
   return found
     .map(({ path, api, problem }) => {
-      if (problem) return `  • \`${path}\`: ⛔ ${problem}: **can't be enabled**`;
+      if (problem) return `  • \`${path}\`: ⛔ ${clip(oneLine(problem), 200)}: **can't be enabled**`;
       const c = checkApiVersion(api);
       const note =
         c.status === 'ok'
           ? `✅ API ${api}`
           : c.status === 'undeclared'
-            ? '⚠️ doesn\'t declare an API version (loads with a warning)'
+            ? "⚠️ doesn't declare an API version (loads with a warning)"
             : `⛔ ${c.reason}: **won't load**`;
       return `  • \`${path}\`: ${note}`;
     })
@@ -66,9 +67,6 @@ function apiLine(api?: string) {
   const icon = status === 'incompatible' ? '❌' : api === API_VERSION ? '✅' : '⚠️';
   return `${icon} Plugin: ${api === API_VERSION ? api : `**${api ?? 'not declared'}**`} | Bot: ${API_VERSION}`;
 }
-
-/** `text` cut to `max` characters (embed fields and descriptions have limits). */
-const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 const compatOf = (f: PluginFolder) => ({ path: f.path, api: f.meta?.api, problem: f.problem });
 
@@ -100,14 +98,22 @@ const pluginsList: Command = {
     const loaded = new Map(plugins.map((p) => [p.path, p]));
     const reasons = new Map(disabledPlugins.map((d) => [d.path, d.reason]));
     // Reasons can be long; `info` has the full text.
-    const short = (text: string) => (text.length > 120 ? `${text.slice(0, 119)}…` : text);
+    const short = (text: string) => clip(text, 120);
     const entries: { section: SectionKey; text: string }[] = [];
     for (const f of [...folders].sort((x, y) => x.path.localeCompare(y.path))) {
       const name = `\`${f.path}\`${f.title && f.title !== f.path.split('/').pop() ? ` (${f.title})` : ''}`;
       const running = loaded.get(f.path);
       // The version that's running; the folder may have changed (or broken) since.
-      if (running) entries.push({ section: 'loaded', text: `🟢 ${name} v${running.meta.version}${f.problem ? ` · ⚠️ on disk now: ${short(f.problem)}` : ''}` });
-      else if (enabled.has(f.path)) entries.push({ section: 'failed', text: `🔴 ${name}: ${short(reasons.get(f.path) ?? (safeMode ? 'not loaded: safe mode' : 'enabled; restart to load it'))}` });
+      if (running)
+        entries.push({
+          section: 'loaded',
+          text: `🟢 ${name} v${running.meta.version}${f.problem ? ` · ⚠️ on disk now: ${short(f.problem)}` : ''}`,
+        });
+      else if (enabled.has(f.path))
+        entries.push({
+          section: 'failed',
+          text: `🔴 ${name}: ${short(reasons.get(f.path) ?? (safeMode ? 'not loaded: safe mode' : 'enabled; restart to load it'))}`,
+        });
       else entries.push({ section: 'available', text: `🔵 ${name}${f.problem ? `: ${short(f.problem)}` : ''}` });
     }
     for (const path of [...enabled].filter((path) => !folders.some((f) => f.path === path)).sort()) {
@@ -115,20 +121,29 @@ const pluginsList: Command = {
     }
     const order = (e: { section: SectionKey }) => SECTIONS.findIndex((s) => s.key === e.section);
     const shown = entries.filter((e) => !only || e.section === only).sort((x, y) => order(x) - order(y));
-    const counts = Object.fromEntries(SECTIONS.map((s) => [s.key, entries.filter((e) => e.section === s.key).length])) as Record<SectionKey, number>;
+    const counts = Object.fromEntries(SECTIONS.map((s) => [s.key, entries.filter((e) => e.section === s.key).length])) as Record<
+      SectionKey,
+      number
+    >;
     const pages = chunk(shown, LIST_PAGE_SIZE);
     const legend = '🟢 loaded · 🔴 failed · 🔵 available';
 
     const render = (page: number, reactions: boolean) => {
-      let text = safeMode ? '**Safe mode** (SAFE_MODE=true): nothing loads until the bot restarts without it.\n\n' : '';
+      let text = safeMode
+        ? `**Safe mode** (${safeModeReason}): nothing loads until ${safeModeReason === 'SAFE_MODE=true' ? 'the bot restarts without it' : 'the next restart'}.\n\n`
+        : '';
       // A section's heading on every page it appears on.
       for (const s of SECTIONS) {
-        const lines = pages[page].filter((e) => e.section === s.key).map((e) => e.text);
+        const lines = (pages[page] ?? []).filter((e) => e.section === s.key).map((e) => e.text);
         if (lines.length) text += `**${s.title}** (${counts[s.key]})\n${lines.join('\n')}\n\n`;
       }
       if (!shown.length) text += only ? `Nothing ${SECTIONS.find((s) => s.key === only)!.title.toLowerCase()}.` : 'No plugins found.';
       const paging =
-        pages.length < 2 ? '' : reactions ? `\n⬅️ previous · ➡️ next (page ${page + 1}/${pages.length})` : `\npage ${page + 1}/${pages.length} · ${px(message)}root plugins list ${only ?? ''} <page>`.replace('  ', ' ');
+        pages.length < 2
+          ? ''
+          : reactions
+            ? `\n⬅️ previous · ➡️ next (page ${page + 1}/${pages.length})`
+            : `\npage ${page + 1}/${pages.length} · ${px(message)}root plugins list ${only ? `${only} ` : ''}<page>`;
       return new EmbedBuilder()
         .setTitle(`Plugins: ${counts.loaded} loaded${counts.failed ? `, ${counts.failed} failed` : ''}`)
         .setDescription(text.trim())
@@ -156,7 +171,9 @@ const pluginsInfo: Command = {
     const repo = folder.repo ? (await repoRows()).find((r) => r.name === folder.repo) : undefined;
     const from = repo
       ? `[${repo.name}](${repo.url})${repo.ref ? ` (${repo.ref})` : ''} at \`${repo.commit.slice(0, 7)}\``
-      : folder.source === 'builtin' ? 'built in' : 'local folder';
+      : folder.source === 'builtin'
+        ? 'built in'
+        : 'local folder';
     const state = loaded
       ? 'loaded'
       : (await enabledPaths()).has(folder.path)
@@ -164,7 +181,7 @@ const pluginsInfo: Command = {
         : 'not enabled';
     const embed = new EmbedBuilder()
       .setTitle(folder.title ?? folder.path)
-      .setDescription(cut(meta?.description ?? folder.problem ?? '', 1000) || null)
+      .setDescription(clip(meta?.description ?? folder.problem ?? '', 1000) || null)
       .addFields(
         { name: 'Path', value: `\`${folder.path}\``, inline: true },
         { name: 'Id', value: folder.id ? `\`${folder.id}\`` : '—', inline: true },
@@ -182,10 +199,12 @@ const pluginsInfo: Command = {
       // Settings are declared when a plugin loads, so only a loaded one has values (and an `admin config`
       // scope). For any other, list what it declares: another plugin may hold the same id.
       const value = loaded
-        ? describeScope(meta.id)
+        ? `${describeScope(meta.id)
             .map((s) => `${s.missing ? '⚠️ ' : ''}\`${s.key}\` ${s.display === undefined ? '— ' : ''}(${sourceLabel(s)})`)
-            .join('\n') + `\n\`${px(message)}admin config ${meta.id}\` for details`
-        : `${Object.keys(meta.config).map((k) => `\`${k}\``).join(', ')}\n(set once it's loaded)`;
+            .join('\n')}\n\`${px(message)}admin config ${meta.id}\` for details`
+        : `${Object.keys(meta.config)
+            .map((k) => `\`${k}\``)
+            .join(', ')}\n(set once it's loaded)`;
       embed.addFields({ name: 'Settings', value });
     }
     if (meta?.hasDependencies) {
@@ -196,7 +215,9 @@ const pluginsInfo: Command = {
           : deps.state === 'none'
             ? '—'
             : `${deps.info.direct.map((d) => `\`${d.name}@${d.version}\``).join(', ')} (${deps.info.total} packages) · ` +
-              { ready: '✅ approved, installed', install: '✅ approved, installed at the next load', approve: '⏳ not approved' }[deps.state] +
+              { ready: '✅ approved, installed', install: '✅ approved, installed at the next load', approve: '⏳ not approved' }[
+                deps.state
+              ] +
               (deps.info.allowed.length ? ` · install scripts run for ${deps.info.allowed.join(', ')}` : '');
       embed.addFields({ name: 'Dependencies', value });
     }
@@ -226,11 +247,13 @@ const repos: Command = {
       .setFooter({ text: `🟢 enabled · 🔵 available · ${px(message)}root plugins enable <plugin>` });
     // One field per repo (an embed has at most 25; a field value holds 1024 characters).
     for (const r of list.slice(0, 25)) {
-      const plugins = r.plugins.length ? r.plugins.map((p) => `${enabled.has(p.path) ? '🟢' : '🔵'} \`${p.path}\``).join('\n') : 'no plugins';
+      const plugins = r.plugins.length
+        ? r.plugins.map((p) => `${enabled.has(p.path) ? '🟢' : '🔵'} \`${p.path}\``).join('\n')
+        : 'no plugins';
       const value = `${r.url}\n${plugins}`;
       embed.addFields({
         name: `${r.name} · ${r.head ?? 'missing'}${r.ref ? ` (${r.ref})` : ''}`,
-        value: value.length > 1024 ? `${value.slice(0, 1023)}…` : value,
+        value: clip(value, 1024),
       });
     }
     return message.reply({ embeds: [embed] });
@@ -244,7 +267,7 @@ const add: Command = {
   botPermissions: ['AddReactions'],
   run: async (message, [url, ref], _rest, ctx) => {
     if (!url) return ctx.usage();
-    let added;
+    let added: Awaited<ReturnType<typeof startAdd>>;
     try {
       added = await startAdd(url, ref);
     } catch (error) {
@@ -253,8 +276,11 @@ const add: Command = {
     const { row, plugins: found, summary } = added;
     const { ok, prompt } = await confirm(
       message,
-      `**${row.name}** at \`${summary}\` contains:\n${compatList(found.map(compatOf))}\n` +
-        `Adding it **enables nothing**: you then enable plugins one by one.\nAdd this repo?`,
+      fitMessage(
+        `**${row.name}** at ${code(summary, 100)} contains:\n${compatList(found.map(compatOf))}`,
+        `\nAdding it **enables nothing**: you then enable plugins one by one.\nAdd this repo?`,
+        PROMPT_MAX,
+      ),
     );
     if (!ok) {
       await abortAdd(row.name);
@@ -289,7 +315,9 @@ const enable: Command = {
     const { ok, prompt } = await confirm(
       message,
       `Enable \`${folder.path}\`?\n${compatList([compatOf(folder)])}\n` +
-        (toApprove ? `${describeDeps(folder.path, toApprove)}\n✅ also approves these dependencies.` : `⚠️ Plugins run with the bot's token and data. Only enable code you trust.`),
+        (toApprove
+          ? `${describeDeps(folder.path, toApprove)}\n✅ also approves these dependencies.`
+          : `⚠️ Plugins run with the bot's token and data. Only enable code you trust.`),
     );
     if (!ok) return prompt.edit({ content: 'Cancelled.' });
     try {
@@ -299,7 +327,9 @@ const enable: Command = {
     }
     log.notice(`Plugin ${folder.path} enabled by ${who(message)}`);
     await record(message, 'plugin.enable', folder.path);
-    await prompt.edit({ content: `Enabled \`${folder.path}\`. ${deps.state === 'none' ? 'Loading' : 'Installing its dependencies and loading'} it…` });
+    await prompt.edit({
+      content: `Enabled \`${folder.path}\`. ${deps.state === 'none' ? 'Loading' : 'Installing its dependencies and loading'} it…`,
+    });
     // Loaded now: loading late is safe (only unloading needs a restart).
     const failed = toApprove
       ? await approveAndLoad(folder, toApprove, message.author, message.client)
@@ -310,7 +340,9 @@ const enable: Command = {
       await disablePlugin(folder.path).catch(() => {});
       log.notice(`Plugin ${folder.path} not enabled after all: ${failed.reason}`);
       await record(message, 'plugin.disable', folder.path, { reason: failed.reason });
-      return prompt.edit({ content: `Not enabled: \`${folder.path}\` ${failed.reason.startsWith('the id') ? 'conflicts: ' : 'clashes: '}${failed.reason}.` });
+      return prompt.edit({
+        content: `Not enabled: \`${folder.path}\` ${failed.reason.startsWith('the id') ? 'conflicts: ' : 'clashes: '}${failed.reason}.`,
+      });
     }
     await prompt.edit({
       content: failed
@@ -333,15 +365,23 @@ const approveCmd: Command = {
     } catch (error) {
       return message.reply((error as Error).message);
     }
-    if (!(await enabledPaths()).has(folder.path)) return message.reply(`\`${folder.path}\` isn't enabled; use \`${px(message)}root plugins enable\`.`);
+    if (!(await enabledPaths()).has(folder.path))
+      return message.reply(`\`${folder.path}\` isn't enabled; use \`${px(message)}root plugins enable\`.`);
     const deps = await depsState(folder);
     if (deps.state === 'problem') return message.reply(`\`${folder.path}\` can't be installed: ${deps.problem}.`);
     if (deps.state !== 'approve') return message.reply(`\`${folder.path}\` has nothing waiting for approval.`);
-    const { ok, prompt } = await confirm(message, `${describeDeps(folder.path, deps.info)}\nApprove, install, and load \`${folder.path}\`?`);
+    const { ok, prompt } = await confirm(
+      message,
+      `${describeDeps(folder.path, deps.info)}\nApprove, install, and load \`${folder.path}\`?`,
+    );
     if (!ok) return prompt.edit({ content: 'Cancelled; nothing changed.' });
     await prompt.edit({ content: `Installing \`${folder.path}\`…` });
     const failed = await approveAndLoad(folder, deps.info, message.author, message.client);
-    await prompt.edit({ content: failed ? `Approved, but \`${folder.path}\` didn't load: ${failed.reason}${refusedNote(failed)}` : `Approved and loaded \`${folder.path}\`.` });
+    await prompt.edit({
+      content: failed
+        ? `Approved, but \`${folder.path}\` didn't load: ${failed.reason}${refusedNote(failed)}`
+        : `Approved and loaded \`${folder.path}\`.`,
+    });
   },
 };
 
@@ -366,7 +406,7 @@ const disable: Command = {
     const { ok, prompt } = await confirm(message, `Disable \`${path}\` and restart without it?`);
     if (!ok) return prompt.edit({ content: 'Cancelled.' });
     try {
-      await disablePlugin(path);
+      if (!(await disablePlugin(path))) return prompt.edit({ content: `${code(path)} isn't enabled anymore.` });
     } catch (error) {
       return prompt.edit({ content: `Couldn't disable it: ${(error as Error).message}` });
     }
@@ -399,13 +439,23 @@ const remove: Command = {
   },
 };
 
+/** One repo's pending update, for the prompt: the commits, then how its plugins fare afterwards. */
+function describeUpdate(u: PendingUpdate) {
+  const head = `**${u.name}** \`${u.from.slice(0, 7)}\` → \`${u.to.slice(0, 7)}\``;
+  const what = `${u.count} commit${u.count === 1 ? '' : 's'}${u.depsChanged ? ', dependencies changed' : ''}`;
+  const commits = u.commits.map((c) => `  • ${code(c, 100)}`);
+  if (u.count > u.commits.length) commits.push(`  • …and ${u.count - u.commits.length} more`);
+  const after = compatList(u.plugins).replace(/^ {2}/gm, '    ');
+  return `${head} (${what})\n${commits.join('\n')}\n  After the update:\n${after}`;
+}
+
 const update: Command = {
   name: 'update',
   description: 'Fetch plugin repos (all, or one), show the new commits, and apply them after you confirm.',
   usage: '[repo]',
   botPermissions: ['AddReactions'],
   run: async (message, [name]) => {
-    let preview;
+    let preview: Awaited<ReturnType<typeof previewUpdates>>;
     try {
       preview = await previewUpdates(name);
     } catch (error) {
@@ -422,26 +472,23 @@ const update: Command = {
     const enabled = await enabledPaths();
     const toApprove = (
       await Promise.all(
-        pending.flatMap((u) => u.plugins).filter((p) => p.deps && enabled.has(p.path)).map(async (p) => ((await isApproved(p.path, p.deps!.lockHash)) ? null : p)),
+        pending
+          .flatMap((u) => u.plugins)
+          .filter((p) => p.deps && enabled.has(p.path))
+          .map(async (p) => ((await isApproved(p.path, p.deps!.lockHash)) ? null : p)),
       )
     ).filter((p) => p !== null);
     const depsNote = toApprove.map((p) => describeDeps(p.path, p.deps!)).join('\n');
-    const summary = pending
-      .map(
-        (u) =>
-          `**${u.name}** \`${u.from.slice(0, 7)}\` → \`${u.to.slice(0, 7)}\` (${u.count} commit${u.count === 1 ? '' : 's'}` +
-          `${u.depsChanged ? ', dependencies changed' : ''})\n` +
-          u.commits.map((c) => `  • ${c}`).join('\n') +
-          (u.count > u.commits.length ? `\n  • …and ${u.count - u.commits.length} more` : '') +
-          `\n  After the update:\n${compatList(u.plugins).replace(/^  /gm, '    ')}`,
-      )
-      .join('\n') + (depsNote ? `\n\n${depsNote}\n✅ also approves these dependencies.` : '');
-    const { ok, prompt } = await confirm(message, `${summary}${unchecked ? `\n\n${unchecked}` : ''}\n\nApply and restart?`);
-    if (!ok) return prompt.edit({ content: `${summary}${unchecked ? `\n\n${unchecked}` : ''}\n\nCancelled; nothing changed.` });
-    await prompt.edit({ content: `${summary}\n\nUpdating…` });
+    const summary = pending.map(describeUpdate).join('\n');
+    // Within one message: the commits are cut first; what ✅ approves (the dependencies) stays whole.
+    const approves = depsNote ? `\n\n${depsNote}\n✅ also approves these dependencies.` : '';
+    const shown = (end: string) => fitMessage(summary, `${approves}${end}`, PROMPT_MAX);
+    const { ok, prompt } = await confirm(message, shown(`${unchecked ? `\n\n${unchecked}` : ''}\n\nApply and restart?`));
+    if (!ok) return prompt.edit({ content: shown(`${unchecked ? `\n\n${unchecked}` : ''}\n\nCancelled; nothing changed.`) });
+    await prompt.edit({ content: shown('\n\nUpdating…') });
     const { applied, failed } = await applyUpdates(pending, who(message));
     const failures = failed.map((f) => `⛔ **${f.name}** not updated (kept the old commit): ${f.error}`).join('\n');
-    if (!applied.length) return prompt.edit({ content: `${summary}\n\n${failures}\nNothing changed; not restarting.` });
+    if (!applied.length) return prompt.edit({ content: shown(`\n\n${failures}\nNothing changed; not restarting.`) });
     for (const u of applied) await record(message, 'repo.update', u.name, { from: u.from, to: u.to });
     // Installed by the loader after the restart.
     for (const p of toApprove.filter((p) => applied.some((u) => u.name === p.path.split('/')[0]))) {
@@ -453,11 +500,10 @@ const update: Command = {
       updates: applied.map((u) => `${u.name} ${u.from.slice(0, 7)}..${u.to.slice(0, 7)}`),
       ...(failed.length ? { failed: failed.map((f) => f.name) } : {}),
     });
-    await prompt.edit({ content: `${summary}\n\n${failures ? `${failures}\n` : ''}Updated. Restarting…` });
+    await prompt.edit({ content: shown(`\n\n${failures ? `${failures}\n` : ''}Updated. Restarting…`) });
     await restart('plugin repos updated');
   },
 };
-
 
 const restartCmd: Command = {
   name: 'restart',
@@ -469,7 +515,6 @@ const restartCmd: Command = {
     await restart(`requested by ${message.author.username}`);
   },
 };
-
 
 const debug: Command = {
   name: 'debug',
@@ -496,7 +541,6 @@ const debug: Command = {
   },
 };
 
-
 const helpPage: Command = {
   name: 'helppage',
   description: 'Regenerate the web help page (core help_page_path) from the loaded plugins.',
@@ -510,7 +554,6 @@ const helpPage: Command = {
     return message.reply(`Help page written to \`${written}\`${url ? `: ${url}` : '.'}`);
   },
 };
-
 
 /** The !root group. Exported so plugins' root commands can be mounted under it. */
 export const rootGroup: Command = {

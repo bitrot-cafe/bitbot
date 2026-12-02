@@ -1,24 +1,27 @@
-import { Client, EmbedBuilder, Events, parsePrefixCommand } from '@fluxerjs/core';
+import { Client, Events } from '@fluxerjs/core';
 import { askApprovals } from './approvals.js';
 import './commands.js'; // the core commands (registers them)
-import { loadPlugins, startPlugins, startupWarnings, stopPlugins } from './loader.js';
-import { databaseUrl, instance, token } from './config.js';
-import { humanDuration, loadCooldowns, startCooldownPruning, takeCooldown, type Reservation } from './cooldown.js';
-import type { CommandContext } from './plugin.js';
-import { trackGuilds } from './guilds.js';
-import { coreSettingProblems, coreSettings } from './core-settings.js';
-import { closeDb, describeUrl, initDb, setPoolErrorHandler } from './db/index.js';
-import { groupUsage, usageLine, writeHelpPage } from './help.js';
 import { build } from './build.js';
+import { databaseUrl, instance, token } from './config.js';
+import { loadCooldowns, startCooldownPruning } from './cooldown.js';
+import { coreSettingProblems, coreSettings } from './core-settings.js';
+import { guardCrashLoop, installCrashHandlers } from './crash-guard.js';
+import { closeDb, describeUrl, initDb, setPoolErrorHandler } from './db/index.js';
+import { handleMessage } from './dispatch.js';
+import { guardListeners } from './guard.js';
+import { trackGuilds } from './guilds.js';
+import { writeHelpPage } from './help.js';
 import { botInviteUrl } from './invite.js';
 import { onShutdown, shutdown } from './lifecycle.js';
-import { attachLogChannel, checkLogChannel, createLogger, errorMessage, isDebug } from './logger.js';
-import { checkAccess, permissionErrorReply } from './permissions.js';
-import { loadApplicationOwner, loadPermissions, rolesOf, setRolesClient } from './roles.js';
-import { disabledPlugins, plugins, resolveCommand } from './registry.js';
+import { loadPlugins, startPlugins, startupWarnings, stopPlugins } from './loader.js';
+import { attachLogChannel, checkLogChannel, createLogger } from './logger.js';
+import { disabledPlugins, plugins } from './registry.js';
 import { prepareRepos } from './repos.js';
+import { loadApplicationOwner, loadPermissions, setRolesClient } from './roles.js';
 import { loadSettings } from './settings.js';
 import { startStatus } from './status.js';
+
+/* Startup: configuration, the client, the database, plugins, login. The parts live in their own modules. */
 
 const log = createLogger('core');
 
@@ -45,22 +48,19 @@ try {
 // A bare hostname is fine; https:// is assumed.
 // No waitForGuilds: it has no timeout, so one guild that never arrives would hold back Ready forever.
 // Guilds listed in READY are in client.guilds at Ready anyway (unavailable ones as stubs).
-const client = instance
-  ? await Client.fromDiscovery(instance.includes('://') ? instance : `https://${instance}`)
-  : new Client();
+const client = instance ? await Client.fromDiscovery(instance.includes('://') ? instance : `https://${instance}`) : new Client();
 setRolesClient(client);
 // Prompts and paged lists each hold reaction listeners for a while; more than Node's default of 10 at once
 // is normal here, not a leak.
 client.setMaxListeners(50);
+// A listener a plugin attaches (however it reached the client) is wrapped: its errors are logged under the
+// plugin's name and don't stop the other listeners (guard.ts).
+guardListeners(client);
+// Errors the library reports (a failed gateway dispatch, an auth failure): logged, not an unhandled rejection.
+client.on(Events.Error, (error) => log.error('Client error', error));
 
-// Last-resort safety net for async code outside a command's try/catch (event listeners, timers):
-// log instead of letting Node kill the process. A truly uncaught exception leaves the process in an
-// unknown state, so log it and exit; the container's restart policy brings the bot back.
-process.on('unhandledRejection', (reason) => log.error('Unhandled promise rejection', reason));
-process.on('uncaughtException', (error) => {
-  log.error('Uncaught exception, exiting', error);
-  setTimeout(() => shutdown('uncaught exception', 1), 1000).unref(); // give the log channel a moment
-});
+// Crashes: logged under the plugin responsible, recorded, then exit (crash-guard.ts).
+installCrashHandlers();
 
 // Clean-up on shutdown or restart: plugins first, then the gateway connection.
 onShutdown(stopPlugins);
@@ -70,8 +70,10 @@ onShutdown(closeDb); // last: plugins may still write while stopping
 // Registered before login so a stop during startup is handled too.
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.once(signal, () => shutdown(`${signal} received`));
 
+// The owner (always bot root) is looked up at every Ready; the first Ready's setup waits for it.
+let ownerLookup: Promise<void> = Promise.resolve();
 client.on(Events.Ready, () => {
-  loadApplicationOwner(client).catch((error) => log.error('Could not look up the application owner', error));
+  ownerLookup = loadApplicationOwner(client).catch((error) => void log.error('Could not look up the application owner', error));
   log.info(`Logged in as ${client.user?.username} (prefix "${coreSettings.prefix()}", bitbot ${build.version} @ ${build.commit})`);
   checkLogChannel(client);
   if (disabledPlugins.length) {
@@ -95,98 +97,11 @@ client.on(Events.Ready, () => {
 // dependencies to be approved are asked about (that needs the owner, for a DM when there's no log channel).
 client.once(Events.Ready, async () => {
   await startPlugins(client);
-  await loadApplicationOwner(client).catch(() => {}); // logged by the Ready handler above
+  await ownerLookup;
   void askApprovals(client);
 });
 
-client.on(Events.MessageCreate, async (message) => {
-  if (message.author.bot || !message.content) return;
-
-  // The guild's prefix, or a mention of the bot (always works, so an odd prefix can't lock anyone out).
-  const me = client.user?.id;
-  const start = message.content.trimStart();
-  const used = (me && [`<@${me}>`, `<@!${me}>`].find((m) => start.startsWith(m))) || coreSettings.prefix(message.guildId);
-  const prefix = coreSettings.prefix(message.guildId); // shown in replies
-  const parsed = parsePrefixCommand(message.content, used);
-  if (!parsed) return;
-
-  const resolved = resolveCommand(parsed.command, parsed.args);
-  if (!resolved) return;
-  const { command, args, depth } = resolved;
-  // The text after the command path, spacing kept: drop the prefix, then one word per path level.
-  let rest = message.content.trim().slice(used.length).trimStart(); // trimmed like parsePrefixCommand
-  for (let i = 0; i < depth; i++) rest = rest.replace(/^\S+\s*/, '');
-
-  try {
-    const problem = await checkAccess(message, command);
-    if (problem) {
-      await message.reply(problem);
-      return;
-    }
-    if (!command.run) return void (await message.reply(groupUsage(command, prefix))); // a group on its own: show what's in it
-    // Bot root and admins are exempt; otherwise the command's own cooldown, else the plugin's, else the bot's.
-    // The window is reserved now and charged only if the use counted (see cooldown.ts).
-    const held = await rolesOf(message.author);
-    let reservation: Reservation = { commit() {}, release() {} };
-    if (!held.has('root') && !held.has('admin')) {
-      const cooldown = takeCooldown(
-        { userId: message.author.id, guildId: message.guildId },
-        command,
-        command.cooldown ?? coreSettings.cooldown(message.guildId),
-      );
-      if (!cooldown.ok) {
-        const whose = cooldown.per === 'user' ? '' : cooldown.per === 'guild' ? ' (shared by this server)' : ' (shared by everyone)';
-        if (cooldown.warn) await message.reply(`⏳ \`${prefix}${command.name}\` can be used again in ${humanDuration(cooldown.seconds)}${whose}.`);
-        return;
-      }
-      reservation = cooldown;
-    }
-    let counted = true;
-    const ctx: CommandContext = {
-      prefix,
-      refund: () => void (counted = false),
-      usage: async (note) => {
-        counted = false;
-        await message.reply(`Usage: \`${usageLine(command, prefix)}\`${note ? `\n${note}` : ''}`);
-      },
-    };
-    try {
-      await command.run(message, args, rest, ctx);
-    } catch (error) {
-      reservation.release();
-      throw error;
-    }
-    if (counted) reservation.commit();
-    else reservation.release();
-  } catch (error) {
-    const context = {
-      user: message.author.id,
-      guild: message.guildId,
-      channel: message.channelId,
-      content: message.content.length > 300 ? `${message.content.slice(0, 300)}…` : message.content,
-    };
-    // The API refused for lack of a permission (often: the bot can't post in this channel). That's a
-    // guild's configuration, not a bug: logged at info, so it reaches the console but not the log channel
-    // (whose flood guard would otherwise spend its budget on these and drop real errors).
-    const denied = permissionErrorReply(error);
-    if (denied) {
-      log.info(`Command "${command.name}" was refused a permission by the API`, { ...context, error: errorMessage(error) });
-      return void (await message.reply(denied).catch(() => {}));
-    }
-    const ref = log.error(`Command "${command.name}" failed`, error, context);
-    const embed = new EmbedBuilder()
-      .setTitle('❌ Something went wrong')
-      .setColor(0xef4444)
-      .setDescription(`\`${prefix}${command.name}\` failed. A bot admin can look it up with the ref below.`)
-      .addFields({ name: 'Ref', value: `\`${ref}\``, inline: true });
-    if (isDebug()) embed.addFields({ name: 'Error (debug mode)', value: `\`\`\`\n${errorMessage(error).slice(0, 990)}\n\`\`\`` });
-    // No Embed links here? Fall back to text. Can't even reply? It's logged; nothing more to do.
-    await message
-      .reply({ embeds: [embed] })
-      .catch(() => message.reply(`❌ \`${prefix}${command.name}\` failed (ref ${ref}).`))
-      .catch(() => {});
-  }
-});
+client.on(Events.MessageCreate, (message) => handleMessage(message, client.user?.id));
 
 // Database first: settings (and plugins' config/storage) live there. A failed migration is fatal,
 // since running against a half-migrated schema is worse than not starting.
@@ -204,6 +119,7 @@ try {
 
 attachLogChannel(client);
 await prepareRepos(); // make the repo clones match the database
+await guardCrashLoop();
 await loadPlugins();
 startStatus(client);
 trackGuilds(client);

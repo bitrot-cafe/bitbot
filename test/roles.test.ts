@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { canActOn, hasRole, parsePermissions, rankOf, rolesOf, setApplicationOwner, setRoles, unknownRoles } from './roles.js';
+import { canActOn, hasRole, parsePermissions, rankOf, rolesOf, setApplicationOwner, setRoles, unknownRoles } from '../src/roles.js';
 
 const OWNER = '100000000000000001';
 const CHRIS = '100000000000000002';
@@ -82,7 +82,7 @@ roles:
 });
 
 test('immunity with an ID-only target: staff-granted admins are looked up, and unknown fails closed', async () => {
-  const { setRolesClient } = await import('./roles.js');
+  const { setRolesClient } = await import('../src/roles.js');
   const STAFF = '100000000000000009';
   setRoles(`
 roles:
@@ -108,7 +108,7 @@ roles:
 });
 
 test("immunity: root may act on a target that can't be looked up; one lookup per user", async () => {
-  const { setRolesClient } = await import('./roles.js');
+  const { setRolesClient } = await import('../src/roles.js');
   setRoles(`
 roles:
   admin: { staff: true }

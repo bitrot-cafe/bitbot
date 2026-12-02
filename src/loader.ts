@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Client } from '@fluxerjs/core';
@@ -8,13 +9,24 @@ import { approve, autoApproveLocal, depsState, install, type DepsInfo } from './
 import { createLogger, isDebug } from './logger.js';
 import type { Command, Plugin, PluginFactory } from './plugin.js';
 import type { PluginMeta } from './plugin-meta.js';
-import { commands, disabledPlugins, leaves, mounts, plugins, requiredRolesOf, type LoadedPlugin } from './registry.js';
+import {
+  type BotCommand,
+  commands,
+  disabledPlugins,
+  leaves,
+  mounts,
+  namesOf,
+  plugins,
+  requiredRolesOf,
+  type LoadedPlugin,
+} from './registry.js';
 import { enabledPaths, findPluginFolders, type PluginFolder } from './repos.js';
 import { BUILTIN_ROLES, unknownRoles } from './roles.js';
-import { configFor, defineSettings } from './settings.js';
+import { configFor, defineSettings, forgetSettings } from './settings.js';
 import { createStore } from './store.js';
 import { checkApiVersion } from './version.js';
-import { safeMode } from './config.js';
+import { safeMode, safeModeReason } from './config.js';
+import { registerPluginDir, runAs, TimeoutError, withTimeout } from './guard.js';
 
 /*
  * Plugin loading: at startup (loadPlugins) and while the bot runs (loadLate). Imports nothing that imports
@@ -31,26 +43,48 @@ function asPlugin(value: unknown): Plugin {
 }
 
 /**
- * Command names (at any depth) that can never be typed: lookups lower-case what the user wrote, so a name
- * with capitals is dead, and a name with whitespace can't be one word. Returns the offending paths.
+ * Command names and aliases (at any depth) that can't work: lookups lower-case what the user wrote, so a
+ * name with capitals is dead, and one with whitespace can't be one word; and two siblings answering to the
+ * same name would shadow each other. Returns the offending paths, with why.
  */
 export function badCommandNames(list: Command[], parent = ''): string[] {
+  const at = (name: unknown) => JSON.stringify(parent ? `${parent} ${name}` : String(name));
+  const seen = new Set<string>();
   return list.flatMap((c) => {
-    const path = parent ? `${parent} ${c.name}` : c.name;
-    const own = typeof c.name !== 'string' || !c.name || c.name !== c.name.toLowerCase() || /\s/.test(c.name) ? [JSON.stringify(path)] : [];
-    return [...own, ...badCommandNames(c.subcommands ?? [], path)];
+    const problems: string[] = [];
+    const aliases: unknown[] = Array.isArray(c.aliases) ? c.aliases : c.aliases === undefined ? [] : [c.aliases];
+    if (!Array.isArray(c.aliases) && c.aliases !== undefined) problems.push(`${at(c.name)} (aliases must be a list)`);
+    for (const name of [c.name, ...aliases]) {
+      if (typeof name !== 'string' || !name || name !== name.toLowerCase() || /\s/.test(name)) problems.push(at(name));
+      else if (seen.has(name)) problems.push(`${at(name)} (used twice)`);
+      else seen.add(name);
+    }
+    return [...problems, ...badCommandNames(c.subcommands ?? [], parent ? `${parent} ${c.name}` : String(c.name))];
   });
 }
 
 /** Roles whose core group a plugin command is mounted under (the groups themselves: registry `mounts`). */
 const MOUNTED_ROLES = new Set(['root', 'admin']);
 
-/** A plugin command's path once registered: "access", or "admin access" when mounted. */
-export const pathOf = (c: Command) => (c.requiredRole && MOUNTED_ROLES.has(c.requiredRole) ? `${c.requiredRole} ${c.name}` : c.name);
+/** Where a plugin command is registered: "" (top level), or "admin" when mounted under that group. */
+const mountOf = (c: Command) => (c.requiredRole && MOUNTED_ROLES.has(c.requiredRole) ? c.requiredRole : '');
 
-/** Every top-level command path the core owns: "help", "admin", "admin config", ... */
-export const corePaths = () =>
-  new Set([...commands.entries()].flatMap(([name, c]) => [name, ...(c.subcommands ?? []).filter((s) => !s.origin).map((s) => `${name} ${s.name}`)]));
+/** A plugin command's path once registered: "access", or "admin access" when mounted. */
+export const pathOf = (c: Command) => [mountOf(c), c.name].filter(Boolean).join(' ');
+
+/** Every path a plugin command answers to: pathOf, and the same for each alias. */
+export const pathsOf = (c: Command) => namesOf(c).map((n) => [mountOf(c), n].filter(Boolean).join(' '));
+
+/** Top-level paths (and one level down) that `commands` answer to, aliases included; `keep` filters the children. */
+const pathsIn = (keep: (sub: BotCommand) => boolean) =>
+  new Set(
+    [...commands.values()].flatMap((c) =>
+      namesOf(c).flatMap((name) => [name, ...(c.subcommands ?? []).filter(keep).flatMap((s) => namesOf(s).map((n) => `${name} ${n}`))]),
+    ),
+  );
+
+/** Every command path the core owns: "help", "version", "admin", "admin config", ... */
+export const corePaths = () => pathsIn((s) => !s.origin);
 
 type Candidate = { path: string; commands: Command[] };
 
@@ -62,10 +96,12 @@ type Candidate = { path: string; commands: Command[] };
 export function findClashes(candidates: Candidate[], coreNames: Set<string>) {
   const prefix = coreSettings.prefix();
   const reasons = new Map<string, string>();
-  const flag = (paths: string[], reason: string) => paths.forEach((p) => reasons.set(p, reasons.get(p) ?? reason));
+  const flag = (paths: string[], reason: string) => {
+    for (const p of paths) reasons.set(p, reasons.get(p) ?? reason);
+  };
   const byCommand = new Map<string, string[]>();
   for (const c of candidates) {
-    for (const cmd of new Set(c.commands.map(pathOf))) byCommand.set(cmd, [...(byCommand.get(cmd) ?? []), c.path]);
+    for (const cmd of new Set(c.commands.flatMap(pathsOf))) byCommand.set(cmd, [...(byCommand.get(cmd) ?? []), c.path]);
   }
   for (const [cmd, paths] of byCommand) {
     if (coreNames.has(cmd)) flag(paths, `\`${prefix}${cmd}\` is a core command`);
@@ -91,6 +127,15 @@ type Outcome = { plugin: Prepared } | { reason: string; waiting?: true };
 /** Enabled plugins waiting for root to approve their dependencies (asked once connected, see approvals.ts). */
 export const awaitingApproval = new Map<string, { folder: PluginFolder; info: DepsInfo }>();
 
+/** How long (ms) a plugin's import + factory, and its setup, may take; and its stop. An object so tests can shorten them. */
+export const timeouts = { load: 30_000, stop: 2_000 };
+
+/**
+ * Plugins whose load timed out this run. Their import and factory may still be running (or have finished):
+ * loading them again would call the factory a second time on the same module, so they wait for a restart.
+ */
+const timedOut = new Set<string>();
+
 /**
  * Everything short of registering one plugin: metadata, API check, dependencies (installed if approved),
  * settings, then the import. Its code runs only at the import, after every check passed.
@@ -98,6 +143,7 @@ export const awaitingApproval = new Map<string, { folder: PluginFolder; info: De
 async function prepare(folder: PluginFolder): Promise<Outcome> {
   const { path, meta } = folder;
   if (!meta) return { reason: folder.problem ?? 'unreadable package.json' };
+  if (timedOut.has(path)) return { reason: 'took too long to load earlier; restart the bot to try again' };
   // Checked before import, so an incompatible plugin's code never runs (unless DEBUG=true).
   const check = checkApiVersion(meta.api);
   if (check.status === 'incompatible') {
@@ -111,7 +157,11 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
   if (deps.state === 'problem') return { reason: deps.problem };
   if (deps.state === 'approve' && folder.source === 'local' && autoApproveLocal()) {
     await approve(path, deps.info.lockHash, 'AUTO_INSTALL_LOCAL_DEPS');
-    await audit('core', { action: 'plugin.approve', target: path, details: { by: 'AUTO_INSTALL_LOCAL_DEPS', packages: deps.info.total, scripts: deps.info.allowed } });
+    await audit('core', {
+      action: 'plugin.approve',
+      target: path,
+      details: { by: 'AUTO_INSTALL_LOCAL_DEPS', packages: deps.info.total, scripts: deps.info.allowed },
+    });
     log.notice(`Dependencies of ${path} approved automatically (AUTO_INSTALL_LOCAL_DEPS)`);
     // At startup the log channel isn't connected yet: repeat it once connected (a late load posts above).
     startupWarnings.push(`Dependencies of ${path} were approved automatically (AUTO_INSTALL_LOCAL_DEPS)`);
@@ -131,34 +181,79 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
   // Declared before the plugin runs, so its factory can read them. A bad env value (wrong type,
   // unreadable _FILE) disables the plugin rather than letting it run on a value it didn't expect.
   const problems = defineSettings(meta.id, meta.config ?? {});
-  if (problems.length) return { reason: `invalid settings: ${problems.join('; ')}` };
+  if (problems.length) {
+    forgetSettings(meta.id);
+    return { reason: `invalid settings: ${problems.join('; ')}` };
+  }
+  // Its code runs from here on, as this plugin (guard.ts): what it starts and breaks is blamed on it.
+  registerPluginDir(folder.dir, path);
+  // Stack frames name the real path: a symlinked folder is registered under both.
+  const real = await realpath(folder.dir).catch(() => folder.dir);
+  if (real !== folder.dir) registerPluginDir(real, path);
+  let run: Promise<Plugin> | undefined;
   try {
-    const factory: PluginFactory = (await import(pathToFileURL(join(folder.dir, 'index.ts')).href)).default;
-    if (typeof factory !== 'function') throw new Error('index.ts must default-export a function: (bot) => plugin');
-    const plugin = asPlugin(await factory(botApiFor(path, meta.id)));
+    run = runAs(path, async () => {
+      const factory: PluginFactory = (await import(pathToFileURL(join(folder.dir, 'index.ts')).href)).default;
+      if (typeof factory !== 'function') throw new Error('index.ts must default-export a function: (bot) => plugin');
+      return asPlugin(await factory(botApiFor(path, meta.id)));
+    });
+    // Not covering the dependency install above: npm can legitimately take longer. A load that times out
+    // can't be cancelled; its late result is dropped here, and its code runs until the next restart.
+    const plugin = await withTimeout(run, timeouts.load, 'loading');
     const bad = badCommandNames(plugin.commands);
-    if (bad.length) return { reason: `command names must be lower case with no spaces: ${bad.join(', ')}` };
+    if (bad.length) {
+      forgetSettings(meta.id);
+      return { reason: `command names and aliases must be one lower-case word, each used once: ${bad.join(', ')}` };
+    }
     return { plugin: { ...plugin, folder, meta } };
   } catch (error) {
+    if (error instanceof TimeoutError) {
+      timedOut.add(path);
+      const plog = createLogger(path, 'plugin');
+      plog.error(`Not loaded: ${error.message}. Its code may keep running until the bot restarts`);
+      // The race already handled the promise: without this, a failure after the timeout leaves no trace.
+      run?.catch((late) => plog.error('Loading failed after the bot stopped waiting', late));
+      // Its settings stay declared: its code may still be running, and reading them.
+      return { reason: `took too long to load (over ${timeouts.load / 1000}s)` };
+    }
+    forgetSettings(meta.id);
     createLogger(path, 'plugin').error('Failed to load plugin', error);
     return { reason: `failed to load: ${error instanceof Error ? error.message : String(error)}` };
   }
 }
 
 /** Add a prepared plugin's commands (mounted under !root / !admin when role-gated) and list it as loaded. */
-function register({ folder, meta, ...plugin }: Prepared) {
+/**
+ * The bot's copy of a plugin's command tree, each level labelled as the plugin's. Fields the bot works out
+ * (BotCommand) are dropped from what the plugin wrote: only the bot sets them.
+ */
+function adopt(command: Command, path: string): BotCommand {
+  const { origin: _o, requiredRoles: _r, ...own } = command as BotCommand;
+  return { ...own, origin: path, ...(command.subcommands ? { subcommands: command.subcommands.map((c) => adopt(c, path)) } : {}) };
+}
+
+function register({ folder, meta, ...prepared }: Prepared) {
   const { path } = folder;
+  // The plugin's default cooldown applies to its top-level commands (subcommands inherit theirs).
+  const plugin = {
+    ...prepared,
+    commands: prepared.commands.map((c) =>
+      adopt(c.cooldown === undefined && meta.cooldown !== undefined ? { ...c, cooldown: meta.cooldown } : c, path),
+    ),
+  };
   for (const command of plugin.commands) {
-    command.origin = path;
-    if (command.cooldown === undefined && meta.cooldown !== undefined) command.cooldown = meta.cooldown;
     // Role-gated commands live under the role's group (!admin access), so they're grouped the same way everywhere.
     const mounted = !!command.requiredRole && MOUNTED_ROLES.has(command.requiredRole);
     const group = mounted ? mounts[command.requiredRole!] : undefined;
     // commands.ts sets the mounts; without them the command would land top-level, unlike pathOf says.
-    if (mounted && !group) throw new Error(`the !${command.requiredRole} group isn't registered (import commands.ts before loading plugins)`);
-    const taken = group ? group.subcommands!.some((s) => s.name === command.name) : commands.has(command.name);
-    if (taken) {
-      log.warn(`Plugin "${path}": command "${pathOf(command)}" already exists, skipping it (DEBUG mode).`);
+    if (mounted && !group)
+      throw new Error(`the !${command.requiredRole} group isn't registered (import commands.ts before loading plugins)`);
+    const siblings = group ? group.subcommands! : [...commands.values()];
+    const taken = new Set(siblings.flatMap(namesOf));
+    const clash = namesOf(command).find((n) => taken.has(n));
+    if (clash) {
+      const as = clash === command.name ? '' : ` (its alias "${clash}")`;
+      log.warn(`Plugin "${path}": command "${pathOf(command)}"${as} already exists, skipping it (DEBUG mode).`);
       continue;
     }
     if (group) group.subcommands!.push(command);
@@ -168,7 +263,9 @@ function register({ folder, meta, ...plugin }: Prepared) {
   const declared = new Set([...BUILTIN_ROLES, ...(meta.roles ?? [])]);
   const undeclared = [...new Set(plugin.commands.flatMap(leaves).flatMap(requiredRolesOf))].filter((r) => !declared.has(r));
   if (undeclared.length) {
-    createLogger(path, 'plugin').warn(`Requires bot role(s) its package.json doesn't declare ("bitbot": { "roles": [...] }): ${undeclared.join(', ')}`);
+    createLogger(path, 'plugin').warn(
+      `Requires bot role(s) its package.json doesn't declare ("bitbot": { "roles": [...] }): ${undeclared.join(', ')}`,
+    );
   }
   const loaded = { ...plugin, path, source: folder.source, repo: folder.repo, meta };
   plugins.push(loaded);
@@ -183,8 +280,10 @@ function register({ folder, meta, ...plugin }: Prepared) {
  */
 export async function loadPlugins() {
   if (safeMode) {
-    log.warn('SAFE MODE (SAFE_MODE=true): no plugins are loaded. Disable the one causing trouble, then restart without SAFE_MODE.');
-    startupWarnings.push('SAFE MODE: no plugins are loaded (SAFE_MODE=true).');
+    log.warn(
+      `SAFE MODE (${safeModeReason}): no plugins are loaded. Disable the one causing trouble, then restart${safeModeReason === 'SAFE_MODE=true' ? ' without SAFE_MODE' : ''}.`,
+    );
+    startupWarnings.push(`SAFE MODE: no plugins are loaded (${safeModeReason}).`);
     return;
   }
   const folders = await findPluginFolders().catch((error) => {
@@ -211,7 +310,8 @@ export async function loadPlugins() {
   const candidates: Prepared[] = [];
   for (const folder of toLoad) {
     const id = folder.meta?.id;
-    const duplicate = duplicates.get(folder.path) ?? (id && seen.has(id) ? `the id "${id}" is already loaded (DEBUG mode: first one wins)` : undefined);
+    const duplicate =
+      duplicates.get(folder.path) ?? (id && seen.has(id) ? `the id "${id}" is already loaded (DEBUG mode: first one wins)` : undefined);
     if (duplicate) {
       off(folder.path, duplicate, folder.title);
       continue;
@@ -223,11 +323,18 @@ export async function loadPlugins() {
   }
 
   // Pass 2: refuse command clashes (unless debugging), then register.
-  const clashes = isDebug() ? new Map<string, string>() : findClashes(candidates.map((c) => ({ path: c.folder.path, commands: c.commands })), corePaths());
+  const clashes = isDebug()
+    ? new Map<string, string>()
+    : findClashes(
+        candidates.map((c) => ({ path: c.folder.path, commands: c.commands })),
+        corePaths(),
+      );
   for (const c of candidates) {
     const clash = clashes.get(c.folder.path);
-    if (clash) off(c.folder.path, `${clash}. Disable one of them, or set DEBUG=true to load the first`, c.meta.title);
-    else register(c);
+    if (clash) {
+      forgetSettings(c.meta.id);
+      off(c.folder.path, `${clash}. Disable one of them, or set DEBUG=true to load the first`, c.meta.title);
+    } else register(c);
   }
 
   // Roles in permissions.yaml that neither the core nor any plugin present (enabled or not) declares:
@@ -236,9 +343,8 @@ export async function loadPlugins() {
   if (unknown.length) startupWarnings.push(`permissions.yaml has role(s) nothing declares (typo?): ${unknown.join(', ')}`);
 }
 
-/** Every command path registered now, plugins' included: "help", "admin access", ... */
-const registeredPaths = () =>
-  new Set([...commands.entries()].flatMap(([name, c]) => [name, ...(c.subcommands ?? []).map((s) => `${name} ${s.name}`)]));
+/** Every command path registered now, plugins' and aliases included: "help", "admin access", ... */
+const registeredPaths = () => pathsIn(() => true);
 
 /** Why a late load didn't happen. `refused`: it can't coexist with what's loaded (clash, duplicate id). */
 export type LateFailure = { reason: string; refused?: true; waiting?: true };
@@ -260,7 +366,7 @@ export function loadLate(folder: PluginFolder, client: Client): Promise<LateFail
 
 async function doLoadLate(folder: PluginFolder, client: Client): Promise<LateFailure | null> {
   if (plugins.some((p) => p.path === folder.path)) return null;
-  if (safeMode) return { reason: 'safe mode is on: it loads at the next start without SAFE_MODE' };
+  if (safeMode) return { reason: `safe mode is on (${safeModeReason}): it loads at the next normal start` };
   const failed = (f: LateFailure) => {
     // What list and approve show from now on.
     const entry = { path: folder.path, title: folder.title, reason: f.reason };
@@ -275,8 +381,13 @@ async function doLoadLate(folder: PluginFolder, client: Client): Promise<LateFai
   if (twin) return failed({ reason: `the id "${folder.id}" is already loaded from ${twin.path}`, refused: true });
   const outcome = await prepare(folder);
   if ('reason' in outcome) return failed(outcome);
-  const clash = isDebug() ? undefined : findClashes([{ path: folder.path, commands: outcome.plugin.commands }], registeredPaths()).get(folder.path);
-  if (clash) return failed({ reason: clash.replace('is a core command', 'already exists'), refused: true });
+  const clash = isDebug()
+    ? undefined
+    : findClashes([{ path: folder.path, commands: outcome.plugin.commands }], registeredPaths()).get(folder.path);
+  if (clash) {
+    forgetSettings(outcome.plugin.meta.id);
+    return failed({ reason: clash.replace('is a core command', 'already exists'), refused: true });
+  }
   const loaded = register(outcome.plugin);
   awaitingApproval.delete(folder.path);
   const i = disabledPlugins.findIndex((d) => d.path === folder.path);
@@ -300,21 +411,38 @@ async function runSetup(p: LoadedPlugin, client: Client) {
   if (setUp.has(p)) return;
   setUp.add(p);
   if (!p.setup) return;
+  const setup = p.setup;
+  const plog = createLogger(p.path, 'plugin');
+  const run = runAs(p.path, async () => setup({ client, log: plog, config: configFor(p.meta.id), store: createStore(p.meta.id) }));
   try {
-    await p.setup({ client, log: createLogger(p.path, 'plugin'), config: configFor(p.meta.id), store: createStore(p.meta.id) });
+    await withTimeout(run, timeouts.load, 'setup');
   } catch (error) {
-    createLogger(p.path, 'plugin').error('Setup failed', error);
+    // A slow setup keeps running; the bot just stops waiting for it, so the next plugins get theirs.
+    if (error instanceof TimeoutError) {
+      plog.warn(`${error.message}; carrying on without waiting for it`);
+      run.catch((late) => plog.error('Setup failed after the bot stopped waiting', late));
+    } else plog.error('Setup failed', error);
   }
 }
 
-/** Run each plugin's stop hook (shutdown). Errors are logged and don't block the others. */
+/**
+ * Run every plugin's stop hook (shutdown), all at once, each given timeouts.stop: one slow plugin
+ * can't use up the shutdown budget. Errors are logged and don't block the others.
+ */
 export async function stopPlugins() {
-  for (const p of plugins) {
-    if (!p.stop) continue;
-    try {
-      await p.stop();
-    } catch (error) {
-      createLogger(p.path, 'plugin').error('Stop failed', error);
-    }
-  }
+  await Promise.all(
+    plugins.map(async (p) => {
+      const stop = p.stop;
+      if (!stop) return;
+      try {
+        await withTimeout(
+          runAs(p.path, async () => stop()),
+          timeouts.stop,
+          'stop',
+        );
+      } catch (error) {
+        createLogger(p.path, 'plugin').error('Stop failed', error);
+      }
+    }),
+  );
 }

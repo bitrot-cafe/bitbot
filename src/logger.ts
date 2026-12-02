@@ -2,9 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { EmbedBuilder, serializeError, type Client, type PermissionString } from '@fluxerjs/core';
 import { coreSettings } from './core-settings.js';
 import { permissionLabel, permissionsIn } from './permissions.js';
+import { clip } from './text.js';
 
 /*
- * Logging. Every line goes to the console; notices, warnings and errors also go to LOG_CHANNEL_ID when set.
+ * Logging. Every line goes to the console; notices, warnings and errors also go to the log channel when
+ * one is set (setting core.log_channel, or LOG_CHANNEL_ID).
  * Use notice for normal events an operator should see (e.g. an account was disabled), not for problems.
  * Debug mode (DEBUG=true, or !root debug on) shows debug lines and puts error details in user replies.
  */
@@ -54,7 +56,7 @@ export async function checkLogChannel(c: Client) {
 /** Short message for an unknown thrown value. */
 export const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** Who wrote a log line: a part of the core ("core", "repos", ...) or a plugin (its id). */
+/** Who wrote a log line: a part of the core ("core", "repos", ...) or a plugin (its path, "bitbot-plugins/whoami"). */
 export type Source = { kind: 'module' | 'plugin'; name: string };
 
 type Entry = { level: Level; source: Source; message: string; fields?: Fields; error?: unknown; ref?: string };
@@ -66,7 +68,7 @@ const STYLE: Record<Exclude<Level, 'debug' | 'info'>, { emoji: string; color: nu
 };
 
 /** Fit text into an embed field: trimmed, wrapped in a code block. */
-const block = (text: string, lang = '') => `\`\`\`${lang}\n${text.length > 990 ? `${text.slice(0, 990)}…` : text}\n\`\`\``;
+const block = (text: string, lang = '') => `\`\`\`${lang}\n${clip(text, 990)}\n\`\`\``;
 
 /** The log-channel post for an entry: an embed with a color bar per level. */
 function toEmbed({ level, source, message, fields, error, ref }: Entry) {
@@ -114,16 +116,19 @@ function postToLogChannel(channelId: string, entry: Entry) {
   }
   if (posted >= POST_LIMIT) {
     if (suppressed++ === 0) {
-      setTimeout(() => {
-        const embed = new EmbedBuilder()
-          .setTitle(`${STYLE.warn.emoji} WARN`)
-          .setColor(STYLE.warn.color)
-          .setDescription(`${suppressed} more log line(s) weren't posted here (over ${POST_LIMIT} a minute). See the console log.`)
-          .setTimestamp();
-        suppressed = 0;
-        const id = logChannelId();
-        if (client?.user && id) post(id, embed);
-      }, windowStart + POST_WINDOW_MS - now).unref();
+      setTimeout(
+        () => {
+          const embed = new EmbedBuilder()
+            .setTitle(`${STYLE.warn.emoji} WARN`)
+            .setColor(STYLE.warn.color)
+            .setDescription(`${suppressed} more log line(s) weren't posted here (over ${POST_LIMIT} a minute). See the console log.`)
+            .setTimestamp();
+          suppressed = 0;
+          const id = logChannelId();
+          if (client?.user && id) post(id, embed);
+        },
+        windowStart + POST_WINDOW_MS - now,
+      ).unref();
     }
     return;
   }

@@ -7,15 +7,12 @@
     "skipLibCheck": true,
     "noEmit": true,
     "verbatimModuleSyntax": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noUncheckedIndexedAccess": true,
     "paths": {
-      "bitbot": [
-        "./src/plugin.ts"
-      ]
+      "bitbot": ["./src/plugin.ts"]
     }
   },
-  "include": [
-    "src",
-    "examples",
-    "builtin"
-  ]
+  "include": ["src", "test", "examples", "builtin"]
 }

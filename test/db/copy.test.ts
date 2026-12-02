@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { sql } from 'kysely';
-import { copyDatabase } from './copy.js';
-import { migrate, openDb } from './index.js';
+import { copyDatabase } from '../../src/db/copy.js';
+import { migrate, openDb } from '../../src/db/index.js';
 
 /*
  * The SQLite ↔ Postgres path. With TEST_DATABASE_URL set to Postgres this round-trips
@@ -35,7 +35,9 @@ const rowsOf = async (url: string) => {
 test(`round trip: sqlite → ${pgUrl ? 'postgres' : 'sqlite'} → sqlite keeps every row`, async () => {
   if (pgUrl) {
     const pg = openDb(pgUrl);
-    await sql`drop table if exists settings, kv, audit_log, guilds, timers, plugin_repos, plugins_enabled, plugin_approvals, kysely_migration, kysely_migration_lock cascade`.execute(pg);
+    await sql`drop table if exists settings, kv, audit_log, guilds, timers, plugin_repos, plugins_enabled, plugin_approvals, kysely_migration, kysely_migration_lock cascade`.execute(
+      pg,
+    );
     await pg.destroy();
   }
   // Seed the source, including unicode and large values.
@@ -49,19 +51,74 @@ test(`round trip: sqlite → ${pgUrl ? 'postgres' : 'sqlite'} → sqlite keeps e
     updated_at: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
     updated_by: i % 3 ? 'yalc (1)' : null,
   }));
-  for (let i = 0; i < settings.length; i += 300) await src.insertInto('settings').values(settings.slice(i, i + 300)).execute();
-  await src.insertInto('kv').values({ namespace: 'addemote', guild_id: '1562114954234953728', user_id: '1234567890123456789', key: 'x', value: JSON.stringify('y'.repeat(100_000)), updated_at: 'now' }).execute();
+  for (let i = 0; i < settings.length; i += 300)
+    await src
+      .insertInto('settings')
+      .values(settings.slice(i, i + 300))
+      .execute();
+  await src
+    .insertInto('kv')
+    .values({
+      namespace: 'addemote',
+      guild_id: '1000000000000000001',
+      user_id: '1234567890123456789',
+      key: 'x',
+      value: JSON.stringify('y'.repeat(100_000)),
+      updated_at: 'now',
+    })
+    .execute();
   await src
     .insertInto('audit_log')
-    .values({ id: 'a1', at: '2026-11-12T00:00:00.000Z', guild_id: '', actor_id: '1', actor: 'yalc', source: 'admin', action: 'setting.set', target: 'core.status', details: '{"value":"hi 🎉"}' })
+    .values({
+      id: 'a1',
+      at: '2026-11-12T00:00:00.000Z',
+      guild_id: '',
+      actor_id: '1',
+      actor: 'yalc',
+      source: 'admin',
+      action: 'setting.set',
+      target: 'core.status',
+      details: '{"value":"hi 🎉"}',
+    })
     .execute();
-  await src.insertInto('timers').values({ key: 'cooldown:g:1:lotto', kind: 'cooldown', owner: 'local/lotto', guild_id: '1', due_at: '2026-11-13T00:00:00.000Z', payload: '{}' }).execute();
-  await src.insertInto('guilds').values({ guild_id: '1562114954234953728', name: 'Central', joined_at: 'then', left_at: '', updated_at: 'now' }).execute();
+  await src
+    .insertInto('timers')
+    .values({
+      key: 'cooldown:g:1:lotto',
+      kind: 'cooldown',
+      owner: 'local/lotto',
+      guild_id: '1',
+      due_at: '2026-11-13T00:00:00.000Z',
+      payload: '{}',
+    })
+    .execute();
+  await src
+    .insertInto('guilds')
+    .values({ guild_id: '1000000000000000001', name: 'Central', joined_at: 'then', left_at: '', updated_at: 'now' })
+    .execute();
   await src.destroy();
 
   const silent = () => {};
-  assert.deepEqual(await copyDatabase(sqliteA, middle, silent), { settings: 1200, kv: 1, audit_log: 1, guilds: 1, timers: 1, plugin_repos: 0, plugins_enabled: 0, plugin_approvals: 0 });
-  assert.deepEqual(await copyDatabase(middle, sqliteB, silent), { settings: 1200, kv: 1, audit_log: 1, guilds: 1, timers: 1, plugin_repos: 0, plugins_enabled: 0, plugin_approvals: 0 });
+  assert.deepEqual(await copyDatabase(sqliteA, middle, silent), {
+    settings: 1200,
+    kv: 1,
+    audit_log: 1,
+    guilds: 1,
+    timers: 1,
+    plugin_repos: 0,
+    plugins_enabled: 0,
+    plugin_approvals: 0,
+  });
+  assert.deepEqual(await copyDatabase(middle, sqliteB, silent), {
+    settings: 1200,
+    kv: 1,
+    audit_log: 1,
+    guilds: 1,
+    timers: 1,
+    plugin_repos: 0,
+    plugins_enabled: 0,
+    plugin_approvals: 0,
+  });
   assert.deepEqual(await rowsOf(sqliteB), await rowsOf(sqliteA));
 
   // Refuses to copy into a database that already has data.

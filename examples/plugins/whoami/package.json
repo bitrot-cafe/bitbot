@@ -7,7 +7,7 @@
   "author": "UVClay",
   "repository": "https://github.com/bitrot-cafe/bitbot-plugins",
   "bitbot": {
-    "api": "0.4",
+    "api": "0.5",
     "id": "whoami",
     "title": "Who Am I"
   }

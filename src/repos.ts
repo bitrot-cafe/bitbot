@@ -2,6 +2,7 @@ import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs
 import { join } from 'node:path';
 import { build } from './build.js';
 import { appRoot, pluginsDir } from './config.js';
+import { clearCrashes } from './crashes.js';
 import { db } from './db/index.js';
 import { runCommand } from './exec.js';
 import { parseLock, type DepsInfo } from './deps.js';
@@ -56,11 +57,39 @@ export type RepoRow = { name: string; url: string; ref: string; commit: string }
 // ---- Folder scan ----------------------------------------------------------------------------------
 
 const skipped = (name: string) => name.startsWith('.') || name === 'node_modules';
-const exists = (path: string) => access(path).then(() => true, () => false);
+const exists = (path: string) =>
+  access(path).then(
+    () => true,
+    () => false,
+  );
+
+/**
+ * A folder name a plugin path can use. Paths are printed in every list and prompt (and typed by root), so
+ * a repo can't name a folder to break out of them: letters, digits, ".", "_", "-".
+ */
+export const validFolderName = (name: string) => /^[A-Za-z0-9][\w.-]{0,63}$/.test(name);
+
+const warnedFolders = new Set<string>();
+/** The folder names in `names` a plugin can live in; a bad one is skipped, with a warning (once). */
+function usable(where: string, names: string[]) {
+  return names.filter((name) => {
+    if (skipped(name)) return false;
+    if (validFolderName(name)) return true;
+    const key = `${where}/${name}`;
+    if (!warnedFolders.has(key)) {
+      warnedFolders.add(key);
+      log.warn(`Skipping folder ${JSON.stringify(name)} in ${where}: plugin folder names are letters, digits, ".", "_" and "-"`);
+    }
+    return false;
+  });
+}
 
 async function subfolders(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-  return entries.filter((e) => e.isDirectory() && !skipped(e.name)).map((e) => e.name).sort();
+  return usable(
+    dir,
+    entries.filter((e) => e.isDirectory()).map((e) => e.name),
+  ).sort();
 }
 
 /** The plugin in `dir`, or null if it isn't one (no package.json with a "bitbot" object). */
@@ -117,12 +146,13 @@ export async function findPlugin(query: string, folders?: PluginFolder[], prefix
   const matches = all.filter((f) => f.id === query || f.path.split('/').pop() === query);
   if (matches.length === 0) throw new Error(`no plugin ${code(query)} (see \`${prefix}root plugins list\`)`);
   if (matches.length > 1) throw new Error(`${code(query)} matches ${matches.map((m) => code(m.path)).join(', ')}; use the path`);
-  return matches[0];
+  return matches[0]!;
 }
 
 // ---- The allowlist and repo list (database) -------------------------------------------------------
 
-export const repoRows = (): Promise<RepoRow[]> => db().selectFrom('plugin_repos').select(['name', 'url', 'ref', 'commit']).orderBy('name').execute();
+export const repoRows = (): Promise<RepoRow[]> =>
+  db().selectFrom('plugin_repos').select(['name', 'url', 'ref', 'commit']).orderBy('name').execute();
 
 export async function enabledPaths(): Promise<Set<string>> {
   return new Set((await db().selectFrom('plugins_enabled').select('path').execute()).map((r) => r.path));
@@ -134,12 +164,18 @@ async function setRepo(row: RepoRow, by: string | null) {
   await db()
     .insertInto('plugin_repos')
     .values({ ...row, updated_at: now(), updated_by: by })
-    .onConflict((oc) => oc.column('name').doUpdateSet({ url: row.url, ref: row.ref, commit: row.commit, updated_at: now(), updated_by: by }))
+    .onConflict((oc) =>
+      oc.column('name').doUpdateSet({ url: row.url, ref: row.ref, commit: row.commit, updated_at: now(), updated_by: by }),
+    )
     .execute();
 }
 
 const allow = (path: string, by: string | null) =>
-  db().insertInto('plugins_enabled').values({ path, enabled_at: now(), enabled_by: by }).onConflict((oc) => oc.column('path').doNothing()).execute();
+  db()
+    .insertInto('plugins_enabled')
+    .values({ path, enabled_at: now(), enabled_by: by })
+    .onConflict((oc) => oc.column('path').doNothing())
+    .execute();
 
 /** A repo's plugin paths: the repo itself, or "<repo>/<plugin>". */
 const inRepo = (path: string, repo: string) => path === repo || path.startsWith(`${repo}/`);
@@ -205,7 +241,12 @@ async function ignoreInstalls(dir: string) {
 
 /** Commit-ish to update to: the tracked branch or tag on origin, or origin's default branch. */
 async function target(dir: string, ref: string) {
-  if (!ref) return git(dir, 'rev-parse', 'origin/HEAD');
+  if (!ref) {
+    // origin/HEAD is set at clone time and fetch never moves it: ask origin, so a default branch renamed
+    // or switched since is followed. Offline (or not supported), the last known one is used.
+    await git(dir, 'remote', 'set-head', 'origin', '--auto').catch(() => {});
+    return git(dir, 'rev-parse', 'origin/HEAD');
+  }
   const remote = await git(dir, 'rev-parse', '--verify', '--quiet', `origin/${ref}^{commit}`).catch(() => '');
   return remote || git(dir, 'rev-parse', '--verify', `${ref}^{commit}`); // a tag
 }
@@ -220,18 +261,26 @@ const DEFAULT_ENABLED = ['builtin/ping'];
  * done by a migration: db:copy needs freshly migrated tables to be empty.
  */
 export async function seedDefaults() {
-  await db().transaction().execute(async (tx) => {
-    const flag = { namespace: 'core', guild_id: '', user_id: '', key: 'defaults_seeded' };
-    const done = await tx.selectFrom('kv').select('key').where('namespace', '=', 'core').where('key', '=', flag.key).executeTakeFirst();
-    if (done) return;
-    await tx.insertInto('kv').values({ ...flag, value: JSON.stringify(now()), updated_at: now() }).execute();
-    for (const path of DEFAULT_ENABLED) {
-      await tx.insertInto('plugins_enabled').values({ path, enabled_at: now(), enabled_by: null }).onConflict((oc) => oc.column('path').doNothing()).execute();
-    }
-    log.info(`Enabled the default plugins: ${DEFAULT_ENABLED.join(', ')}`);
-  });
+  await db()
+    .transaction()
+    .execute(async (tx) => {
+      const flag = { namespace: 'core', guild_id: '', user_id: '', key: 'defaults_seeded' };
+      const done = await tx.selectFrom('kv').select('key').where('namespace', '=', 'core').where('key', '=', flag.key).executeTakeFirst();
+      if (done) return;
+      await tx
+        .insertInto('kv')
+        .values({ ...flag, value: JSON.stringify(now()), updated_at: now() })
+        .execute();
+      for (const path of DEFAULT_ENABLED) {
+        await tx
+          .insertInto('plugins_enabled')
+          .values({ path, enabled_at: now(), enabled_by: null })
+          .onConflict((oc) => oc.column('path').doNothing())
+          .execute();
+      }
+      log.info(`Enabled the default plugins: ${DEFAULT_ENABLED.join(', ')}`);
+    });
 }
-
 
 /** Make one repo's clone match its row: clone it if missing, discard local changes, check out the recorded commit. */
 async function repairRepo(row: RepoRow) {
@@ -251,14 +300,19 @@ async function repairRepo(row: RepoRow) {
   // `git status` without ignored files, so installed node_modules stay. Dependencies themselves are the
   // loader's job (deps.ts): it reinstalls whenever the lockfile differs from what was installed.
   if (await git(dir, 'status', '--porcelain')) {
-    log.warn(`plugins/repos/${row.name} had local changes; discarded them (plugins must not write into their own folder; put your own plugins in plugins/local)`);
+    log.warn(
+      `plugins/repos/${row.name} had local changes; discarded them (plugins must not write into their own folder; put your own plugins in plugins/local)`,
+    );
     await git(dir, 'reset', '--quiet', '--hard');
     await git(dir, 'clean', '--quiet', '-fd');
   }
   if (!row.commit) return setRepo({ ...row, commit: head }, null);
   if (head === row.commit) return;
   log.warn(`plugins/repos/${row.name} was on ${head.slice(0, 7)}; checking out the reviewed ${row.commit.slice(0, 7)}`);
-  const have = await git(dir, 'cat-file', '-e', `${row.commit}^{commit}`).then(() => true, () => false);
+  const have = await git(dir, 'cat-file', '-e', `${row.commit}^{commit}`).then(
+    () => true,
+    () => false,
+  );
   if (!have) await git(dir, 'fetch', '--quiet', '--tags', 'origin');
   await git(dir, 'checkout', '--quiet', '--detach', row.commit);
 }
@@ -284,7 +338,10 @@ export async function prepareRepos() {
   }
   const managed = new Set(rows.map((r) => r.name));
   for (const name of await subfolders(reposDir)) {
-    if (!managed.has(name)) log.warn(`plugins/repos/${name} isn't a managed repo; ignoring it (add it with \`${coreSettings.prefix()}root plugins add\`, or delete it)`);
+    if (!managed.has(name))
+      log.warn(
+        `plugins/repos/${name} isn't a managed repo; ignoring it (add it with \`${coreSettings.prefix()}root plugins add\`, or delete it)`,
+      );
   }
   for (const row of rows) {
     try {
@@ -348,21 +405,32 @@ export async function enablePlugin(p: PluginFolder, by: string) {
   await allow(p.path, by);
 }
 
-/** Opt a plugin out (by path; it may be missing from disk). Takes effect after a restart. */
-export async function disablePlugin(path: string) {
+/**
+ * Opt a plugin out (by path; it may be missing from disk). Takes effect after a restart. Returns false if
+ * it wasn't enabled (nothing changed); throws only if the database does.
+ */
+export async function disablePlugin(path: string): Promise<boolean> {
   const result = await db().deleteFrom('plugins_enabled').where('path', '=', path).executeTakeFirst();
-  if (!Number(result.numDeletedRows)) throw new Error(`${code(path)} isn't enabled`);
+  if (!Number(result.numDeletedRows)) return false;
+  // Re-enabling it later starts from zero, not one crash short of being disabled again.
+  await clearCrashes(path).catch(() => {});
+  return true;
 }
 
-/** Delete a repo's clone and forget it, with its plugins' allowlist entries. Their data is kept. */
+/** Delete a repo's clone and forget it, with its plugins' allowlist entries and approvals. Their data is kept. */
 export async function removeRepo(name: string) {
   if (!(await repoRows()).some((r) => r.name === name)) throw new Error(`no managed repo called ${code(name)}`);
   await rm(repoDir(name), { recursive: true, force: true });
   const paths = [...(await enabledPaths())].filter((p) => inRepo(p, name));
-  await db().transaction().execute(async (tx) => {
-    await tx.deleteFrom('plugin_repos').where('name', '=', name).execute();
-    if (paths.length) await tx.deleteFrom('plugins_enabled').where('path', 'in', paths).execute();
-  });
+  await db()
+    .transaction()
+    .execute(async (tx) => {
+      await tx.deleteFrom('plugin_repos').where('name', '=', name).execute();
+      if (paths.length) await tx.deleteFrom('plugins_enabled').where('path', 'in', paths).execute();
+      // Approvals are by path and lockfile hash; re-adding the repo asks again, like a first add.
+      const approved = (await tx.selectFrom('plugin_approvals').select('path').execute()).map((r) => r.path).filter((p) => inRepo(p, name));
+      if (approved.length) await tx.deleteFrom('plugin_approvals').where('path', 'in', approved).execute();
+    });
 }
 
 export type PendingUpdate = {
@@ -402,7 +470,8 @@ async function pluginsAt(name: string, commit: string) {
   };
   const root = await at(name, '');
   if (root) return [root];
-  const tops = (await git(dir, 'ls-tree', '-d', '--name-only', commit)).split('\n').filter((n) => n && !skipped(n));
+  // -z: names as stored (no quoting), so the check sees what the folder is really called.
+  const tops = usable(name, (await git(dir, 'ls-tree', '-d', '-z', '--name-only', commit)).split('\0').filter(Boolean));
   const found: PluginAt[] = [];
   for (const sub of tops) {
     const p = await at(`${name}/${sub}`, sub);

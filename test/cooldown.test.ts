@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { humanDuration, parseCooldown, resetCooldowns, takeCooldown } from './cooldown.js';
+import { humanDuration, parseCooldown, resetCooldowns, takeCooldown } from '../src/cooldown.js';
 
 const u = (userId: string, guildId: string | null = 'g1') => ({ userId, guildId });
 
@@ -30,17 +30,37 @@ test('cooldowns: per guild and per bot, and several limits at once', () => {
 
   // An LLM command: 30 s per user, and 2 s shared by everyone.
   const ask = { name: 'ask' };
-  const limits = [{ seconds: 30, per: 'user' as const }, { seconds: 2, per: 'bot' as const }];
+  const limits = [
+    { seconds: 30, per: 'user' as const },
+    { seconds: 2, per: 'bot' as const },
+  ];
   assert.equal(takeCooldown(u('u1'), ask, limits, 0).ok, true);
   assert.deepEqual(takeCooldown(u('u2', 'g9'), ask, limits, 1_000), { ok: false, seconds: 1, per: 'bot', warn: true });
   assert.equal(takeCooldown(u('u2', 'g9'), ask, limits, 2_000).ok, true); // bot window over
   assert.deepEqual(takeCooldown(u('u1'), ask, limits, 3_000), { ok: false, seconds: 27, per: 'user', warn: true }); // longest wait wins
 });
 
+test('cooldowns: in a DM a per-guild and a per-user limit share a bucket, and the longer window wins', () => {
+  resetCooldowns();
+  const cmd = { name: 'lotto' };
+  // The per-guild limit is listed first; before, the per-user one (listed later) overwrote it.
+  const limits = [
+    { seconds: 60, per: 'guild' as const },
+    { seconds: 5, per: 'user' as const },
+  ];
+  const first = takeCooldown(u('u1', null), cmd, limits, 0);
+  assert.ok(first.ok);
+  first.commit();
+  assert.deepEqual(takeCooldown(u('u1', null), cmd, limits, 10_000), { ok: false, seconds: 50, per: 'guild', warn: true });
+});
+
 test('parseCooldown and humanDuration', () => {
   assert.deepEqual(parseCooldown(5), { seconds: 5, per: 'user' });
   assert.deepEqual(parseCooldown({ seconds: 86_400, per: 'guild' }), { seconds: 86_400, per: 'guild' });
-  assert.deepEqual(parseCooldown([10, { seconds: 2, per: 'bot' }]), [{ seconds: 10, per: 'user' }, { seconds: 2, per: 'bot' }]);
+  assert.deepEqual(parseCooldown([10, { seconds: 2, per: 'bot' }]), [
+    { seconds: 10, per: 'user' },
+    { seconds: 2, per: 'bot' },
+  ]);
   for (const bad of ['5', { seconds: 5 }, { seconds: 5, per: 'server' }, -1, [{ seconds: 'x', per: 'user' }]]) {
     assert.throws(() => parseCooldown(bad), Error, JSON.stringify(bad));
   }

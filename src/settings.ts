@@ -2,9 +2,10 @@ import { readEnv } from './config.js';
 import { db } from './db/index.js';
 import { NONE as GLOBAL } from './db/schema.js';
 import { code } from './text.js';
+import { isId, isOff, isOn } from './checks.js';
 
 /*
- * Settings: typed values, declared per scope ("core", or a plugin's short id), stored in the database
+ * Settings: typed values, declared per scope ("core", or a plugin's id: bitbot.id), stored in the database
  * and editable from chat (!admin config).
  *
  * Resolution, highest wins: environment variable (or NAME_FILE) → the guild's value (perGuild settings
@@ -32,7 +33,7 @@ export type SettingDef = {
    * (e.g. access-sync / interval → ACCESS_SYNC_INTERVAL). `false`: no env variable.
    */
   env?: string | false;
-  /** For strings: a regular expression the whole value must match, e.g. "^\\S{1,8}$". */
+  /** For strings: a regular expression the whole value must match (it's anchored for you), e.g. "\\S{1,8}". */
   pattern?: string;
   /** Changes only apply after a restart (shown as a hint). */
   restart?: boolean;
@@ -55,13 +56,38 @@ const id = (scope: string, key: string) => `${scope}\u0000${key}`;
 export const envNameFor = (scope: string, key: string, def: SettingDef) =>
   def.env === false ? '' : (def.env ?? `${scope}_${key}`.toUpperCase().replace(/[^A-Z0-9]+/g, '_'));
 
+const patterns = new Map<string, RegExp>();
+/** A setting's pattern, matching the whole value (as documented), compiled once. Throws if it's invalid. */
+function patternOf(source: string) {
+  let re = patterns.get(source);
+  if (!re) patterns.set(source, (re = new RegExp(`^(?:${source})$`, 'u')));
+  return re;
+}
+
 /** parseValue plus the setting's own rules (pattern). */
 export function parseFor(def: SettingDef, raw: string): SettingValue {
   const value = parseValue(def.type, raw);
-  if (def.pattern && typeof value === 'string' && !new RegExp(def.pattern, 'u').test(value)) {
+  if (def.pattern && typeof value === 'string' && !patternOf(def.pattern).test(value)) {
     throw new Error(`${code(raw)} isn't allowed here (must match ${def.pattern})`);
   }
   return value;
+}
+
+/**
+ * Whether a value (a declared default, or one stored earlier) is valid for the setting as declared now.
+ * A plugin may change a setting's type or pattern between versions; a stored value that no longer fits
+ * is ignored, as if unset.
+ */
+export function fits(def: SettingDef, value: unknown): value is SettingValue {
+  if (def.type === 'number') return typeof value === 'number' && Number.isFinite(value);
+  if (def.type === 'boolean') return typeof value === 'boolean';
+  if (typeof value !== 'string') return false;
+  try {
+    parseFor(def, value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Parse text (from env or chat) into the setting's type. Throws a user-readable message. */
@@ -76,11 +102,11 @@ export function parseValue(type: SettingType, raw: string): SettingValue {
       return n;
     }
     case 'boolean':
-      if (/^(true|on|yes|1)$/i.test(text)) return true;
-      if (/^(false|off|no|0)$/i.test(text)) return false;
+      if (isOn(text)) return true;
+      if (isOff(text)) return false;
       throw new Error(`${code(raw)} isn't true/false`);
     case 'id':
-      if (!/^\d{1,25}$/.test(text)) throw new Error(`${code(raw)} isn't an ID (digits only)`);
+      if (!isId(text)) throw new Error(`${code(raw)} isn't an ID (digits only)`);
       return text;
     case 'url': {
       let url: URL | undefined;
@@ -106,10 +132,16 @@ export function defineSettings(scope: string, defs: Record<string, SettingDef>):
     if (def.secret && def.perGuild) problems.push(`${key}: a secret can't be perGuild`);
     if (def.pattern) {
       try {
-        new RegExp(def.pattern, 'u');
+        patternOf(def.pattern);
       } catch {
         problems.push(`${key}: pattern ${def.pattern} isn't a valid regular expression`);
+        continue; // nothing else about it can be checked
       }
+    }
+    if (def.default !== undefined && !fits(def, def.default)) {
+      problems.push(
+        `${key}: the default ${JSON.stringify(def.default)} isn't a valid ${def.type}${def.pattern ? ` matching ${def.pattern}` : ''}`,
+      );
     }
     const name = envNameFor(scope, key, def);
     if (!name) continue;
@@ -120,12 +152,17 @@ export function defineSettings(scope: string, defs: Record<string, SettingDef>):
     } catch (error) {
       // Parse errors quote the value: never a secret's, since this goes to the console and the log channel.
       const hide = def.secret && raw !== undefined;
-      problems.push(`${name}: ${hide ? `the value isn't a valid ${def.type}${def.pattern ? ` matching ${def.pattern}` : ''}` : (error as Error).message}`);
+      problems.push(
+        `${name}: ${hide ? `the value isn't a valid ${def.type}${def.pattern ? ` matching ${def.pattern}` : ''}` : (error as Error).message}`,
+      );
     }
   }
   scopesById.set(scope, { defs, env });
   return problems;
 }
+
+/** Forget a scope's declaration (a plugin that didn't load after all). Its stored values are kept. */
+export const forgetSettings = (scope: string) => void scopesById.delete(scope);
 
 export const scopes = () => [...scopesById.keys()];
 export const definitionsOf = (scope: string) => scopesById.get(scope)?.defs ?? {};
@@ -146,7 +183,9 @@ const storedIn = (guildId: string) => {
 export async function loadSettings() {
   stored.clear();
   for (const row of await db().selectFrom('settings').selectAll().execute()) {
-    storedIn(row.guild_id).set(id(row.scope, row.key), JSON.parse(row.value));
+    try {
+      storedIn(row.guild_id).set(id(row.scope, row.key), JSON.parse(row.value));
+    } catch {} // unreadable: treated as unset (resolve ignores what doesn't fit, too)
   }
 }
 
@@ -158,8 +197,10 @@ export function resolve(scope: string, key: string, guildId = GLOBAL): Resolved 
   if (fromEnv !== undefined) return { value: fromEnv, source: 'env', envName };
   if (!def.secret) {
     const k = id(scope, key);
-    if (guildId && def.perGuild && stored.get(guildId)?.has(k)) return { value: stored.get(guildId)!.get(k), source: 'guild', envName };
-    if (stored.get(GLOBAL)?.has(k)) return { value: stored.get(GLOBAL)!.get(k), source: 'db', envName };
+    const guild = guildId && def.perGuild ? stored.get(guildId)?.get(k) : undefined;
+    if (fits(def, guild)) return { value: guild, source: 'guild', envName };
+    const global = stored.get(GLOBAL)?.get(k);
+    if (fits(def, global)) return { value: global, source: 'db', envName };
   }
   if (def.default !== undefined) return { value: def.default, source: 'default', envName };
   return { value: undefined, source: 'missing', envName };
@@ -182,7 +223,9 @@ export async function setSetting(scope: string, key: string, raw: string, by: st
   await db()
     .insertInto('settings')
     .values(row)
-    .onConflict((oc) => oc.columns(['guild_id', 'scope', 'key']).doUpdateSet({ value: row.value, updated_at: row.updated_at, updated_by: by }))
+    .onConflict((oc) =>
+      oc.columns(['guild_id', 'scope', 'key']).doUpdateSet({ value: row.value, updated_at: row.updated_at, updated_by: by }),
+    )
     .execute();
   storedIn(guildId).set(id(scope, key), value);
   return value;
@@ -211,7 +254,10 @@ export function describeScope(scope: string, guildId = GLOBAL) {
 }
 
 /** Required settings without a value, per scope. */
-export const missingRequired = (scope: string) => describeScope(scope).filter((s) => s.missing).map((s) => s.key);
+export const missingRequired = (scope: string) =>
+  describeScope(scope)
+    .filter((s) => s.missing)
+    .map((s) => s.key);
 
 /** A scope's settings as a plugin sees them (ctx.config / bot.config). Unknown keys read as undefined. */
 export function configFor(scope: string) {

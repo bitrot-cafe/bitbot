@@ -47,5 +47,8 @@ export async function audit(source: string, entry: AuditEntry) {
 export async function recentAudit({ guildId, limit = 15 }: { guildId?: string; limit?: number } = {}) {
   let query = db().selectFrom('audit_log').selectAll();
   if (guildId !== undefined) query = query.where('guild_id', '=', guildId);
-  return query.orderBy('at', 'desc').limit(Math.min(Math.max(limit, 1), 50)).execute();
+  return query
+    .orderBy('at', 'desc')
+    .limit(Math.min(Math.max(limit, 1), 50))
+    .execute();
 }

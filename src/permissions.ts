@@ -1,6 +1,5 @@
-import { type Guild, type GuildMember, type Message, type PermissionString } from '@fluxerjs/core';
-import type { Command } from './plugin.js';
-import { requiredRolesOf } from './registry.js';
+import type { Guild, GuildMember, Message, PermissionString } from '@fluxerjs/core';
+import { type BotCommand, requiredRolesOf } from './registry.js';
 import { rolesOf } from './roles.js';
 
 // Labels as Fluxer's UI shows them (en-US), so users can find the toggle.
@@ -45,8 +44,7 @@ const LABELS: Partial<Record<PermissionString, string>> = {
 };
 
 /** "CreateExpressions" -> "Create emoji & stickers" (falls back to "Create Expressions") */
-export const permissionLabel = (name: PermissionString) =>
-  LABELS[name] ?? name.replace(/(?<=[a-z])(?=[A-Z])/g, ' ');
+export const permissionLabel = (name: PermissionString) => LABELS[name] ?? name.replace(/(?<=[a-z])(?=[A-Z])/g, ' ');
 
 /*
  * Who may run a command. Checks run in this order (see checkAccess):
@@ -70,7 +68,7 @@ export function permissionsIn(member: GuildMember, guild: Guild, channelId: stri
 }
 
 /** Why `message.author` can't run `command` here, as a reply; null when they can. */
-export async function checkAccess(message: Message, command: Command): Promise<string | null> {
+export async function checkAccess(message: Message, command: BotCommand): Promise<string | null> {
   const held = await rolesOf(message.author);
   const root = held.has('root');
   const missingRole = root ? undefined : requiredRolesOf(command).find((r) => !held.has(r));
@@ -89,7 +87,7 @@ export const roleLabel = (role: string) =>
  * channel (roles + channel overwrites). Throws if the guild or channel can't be loaded: the command
  * then doesn't run, rather than being checked against guild-wide permissions.
  */
-async function findMissingPermissions(message: Message, command: Command) {
+async function findMissingPermissions(message: Message, command: BotCommand) {
   const missing = { bot: [] as PermissionString[], user: [] as PermissionString[] };
   if (!message.guildId) return missing; // DMs: nothing to check
   const guild = await message.resolveGuild();

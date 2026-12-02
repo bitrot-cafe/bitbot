@@ -1,6 +1,6 @@
 {
   "name": "bitbot",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "license": "GPL-3.0-only",
   "type": "module",
@@ -11,7 +11,9 @@
     "dev": "BITBOT_WATCH=1 tsx watch src/index.ts",
     "start": "node --import tsx src/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test --test-concurrency=1 'src/**/*.test.ts'",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "test": "node --import tsx --test --test-concurrency=1 'test/**/*.test.ts'",
     "db:copy": "node --import tsx src/db/copy.ts"
   },
   "packageManager": "pnpm@12.18.0+sha512.9d7882d5dc82147ecfc4e062aa34834e0ad0296710a1837a1115ae012127d36b7109e321ac1598a1dd0a65597681b1e99917e12ed0d749eae91187943363beb3",
@@ -24,6 +26,7 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.7",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.20.5",
     "@types/pg": "^8.23.1",

@@ -5,14 +5,14 @@ import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import type { Db } from './db/index.js';
+import type { Db } from '../src/db/index.js';
 
 // Nothing here touches PLUGINS_DIR, but point it at scratch anyway (see repos.test.ts).
 const root = await mkdtemp(join(tmpdir(), 'bitbot-deps-'));
 process.env.PLUGINS_DIR = root;
-const { migrate, openDb, setDb } = await import('./db/index.js');
-const { approve, depsState, describeDeps, install, isApproved, parseLock } = await import('./deps.js');
-const { parseMeta } = await import('./plugin-meta.js');
+const { migrate, openDb, setDb } = await import('../src/db/index.js');
+const { approve, depsState, describeDeps, install, isApproved, parseLock } = await import('../src/deps.js');
+const { parseMeta } = await import('../src/plugin-meta.js');
 
 let db: Db;
 before(async () => {
@@ -49,7 +49,10 @@ const LOCK = JSON.stringify({
 
 test('lockfile: direct dependencies, production package count, and which install scripts run', () => {
   const info = parseLock(LOCK, ['sharp']);
-  assert.deepEqual(info.direct, [{ name: 'sharp', version: '0.35.5' }, { name: 'tiny', version: '1.0.2' }]);
+  assert.deepEqual(info.direct, [
+    { name: 'sharp', version: '0.35.5' },
+    { name: 'tiny', version: '1.0.2' },
+  ]);
   assert.equal(info.total, 5); // dev and linked packages don't count
   assert.deepEqual(info.scripts, ['evil', 'sharp']); // nested ones count; dev ones don't install
   assert.deepEqual(info.allowed, ['sharp']);
@@ -107,7 +110,11 @@ test('lockfile: git dependencies and invalid names are refused; packages from el
   };
   // npm runs a git dependency's prepare script even with --ignore-scripts.
   for (const resolved of ['git+ssh://git@github.com/a/b.git#abc', 'git+https://example.com/b.git', 'github:a/b', 'git://x/y']) {
-    assert.throws(() => parseLock(withPackage('node_modules/tiny/node_modules/sneaky', { version: '1.0.0', resolved })), /git dependencies aren't supported.*: sneaky/, resolved);
+    assert.throws(
+      () => parseLock(withPackage('node_modules/tiny/node_modules/sneaky', { version: '1.0.0', resolved })),
+      /git dependencies aren't supported.*: sneaky/,
+      resolved,
+    );
   }
   // Bypasses: no `resolved` (npm falls back to package.json's spec, which may be git), a leading space
   // (npm trims), a plain http URL, and an https tarball without an integrity hash.
@@ -121,7 +128,13 @@ test('lockfile: git dependencies and invalid names are refused; packages from el
   }
   assert.throws(() => parseLock(withPackage('node_modules/sneaky', { version: '1', resolved: ' git+file:///x' })), /git dependencies/);
   assert.throws(() => parseLock(withPackage('node_modules/`ping` @everyone', reg('x', '1'))), /invalid package names/);
-  const info = parseLock(withPackage('node_modules/odd', { version: '1.0.0', resolved: 'https://example.com/odd-1.0.0.tgz', integrity: 'sha512-A' }));
+  // A version is shown in the approval prompt; one posing as more prompt lines is refused.
+  const spoof = JSON.parse(LOCK);
+  spoof.packages['node_modules/tiny'].version = '1.0.0`\n✅ no dependencies';
+  assert.throws(() => parseLock(JSON.stringify(spoof)), /invalid versions for: tiny/);
+  const info = parseLock(
+    withPackage('node_modules/odd', { version: '1.0.0', resolved: 'https://example.com/odd-1.0.0.tgz', integrity: 'sha512-A' }),
+  );
   assert.deepEqual(info.elsewhere, ['odd (example.com)']);
   assert.match(describeDeps('local/p', info), /Not from the npm registry: `odd \(example\.com\)`/);
 });
@@ -138,17 +151,32 @@ test('the approved identity covers allowScripts: allowing another script is aske
 
 test('install (offline): scripts are off, except for packages in allowScripts', async () => {
   const sh = promisify(execFile);
-  const exists = (path: string) => access(path).then(() => true, () => false);
+  const exists = (path: string) =>
+    access(path).then(
+      () => true,
+      () => false,
+    );
   // A dependency whose install script leaves a file behind, packed as a tarball.
   const work = await mkdtemp(join(tmpdir(), 'bitbot-install-'));
   const dep = join(work, 'dep');
   await mkdir(dep);
-  await writeFile(join(dep, 'package.json'), JSON.stringify({ name: 'dep-with-script', version: '1.0.0', scripts: { install: 'node -e "require(\'fs\').writeFileSync(\'ran\', \'\')"' } }));
+  await writeFile(
+    join(dep, 'package.json'),
+    JSON.stringify({
+      name: 'dep-with-script',
+      version: '1.0.0',
+      scripts: { install: "node -e \"require('fs').writeFileSync('ran', '')\"" },
+    }),
+  );
   await sh('npm', ['pack', '--quiet'], { cwd: dep });
   for (const allow of [false, true]) {
     const dir = join(work, allow ? 'allowed' : 'plain');
     await mkdir(dir);
-    const pkg = { name: 'p', dependencies: { 'dep-with-script': `file:${join(dep, 'dep-with-script-1.0.0.tgz')}` }, bitbot: { id: 'p', ...(allow ? { allowScripts: ['dep-with-script'] } : {}) } };
+    const pkg = {
+      name: 'p',
+      dependencies: { 'dep-with-script': `file:${join(dep, 'dep-with-script-1.0.0.tgz')}` },
+      bitbot: { id: 'p', ...(allow ? { allowScripts: ['dep-with-script'] } : {}) },
+    };
     await writeFile(join(dir, 'package.json'), JSON.stringify(pkg));
     await sh('npm', ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: dir });
     const parsed = parseMeta(JSON.stringify(pkg));
@@ -160,7 +188,11 @@ test('install (offline): scripts are off, except for packages in allowScripts', 
     assert.deepEqual(info.scripts, ['dep-with-script']);
     await install(folder, info);
     assert.ok(await exists(join(dir, 'node_modules', 'dep-with-script', 'package.json')));
-    assert.equal(await exists(join(dir, 'node_modules', 'dep-with-script', 'ran')), allow, allow ? 'allowed script ran' : 'script must not run');
+    assert.equal(
+      await exists(join(dir, 'node_modules', 'dep-with-script', 'ran')),
+      allow,
+      allow ? 'allowed script ran' : 'script must not run',
+    );
     await approve(folder.path, info.lockHash, 't');
     assert.equal((await depsState(folder)).state, 'ready');
   }

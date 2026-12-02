@@ -40,7 +40,9 @@ repos and plugins are installed is kept in the database, not on disk: `plugins/r
 on every start (missing clones re-cloned, local changes discarded), so back up the database, not that
 folder. Put your own plugins in `plugins/local/<plugin>` and enable them as `local/<plugin>`.
 
-**A plugin breaks the bot?** Add `SAFE_MODE=true` to `.env`, `docker compose up -d` (the bot starts with no
+**A plugin breaks the bot?** A plugin that crashes it 3 times within 10 minutes is disabled automatically,
+and repeated crashes that can't be traced to a plugin start it in safe mode once (see the log channel). If
+neither catches it: add `SAFE_MODE=true` to `.env`, `docker compose up -d` (the bot starts with no
 plugins), `!root plugins disable <plugin>`, then remove `SAFE_MODE` and `up -d` again.
 
 ### Plugin secrets
@@ -64,6 +66,35 @@ For a small community, skip Postgres. In `compose.yaml`:
 The bot then keeps everything in `data/bitbot.db` (the default `DATABASE_URL`). Back it up by copying
 that file while the bot is stopped.
 
+## External Postgres
+
+Already running Postgres elsewhere? Delete the `db` service, `depends_on` and the `postgres_password`
+secret, and point `secrets/database_url` at it. On the database server:
+
+```sql
+CREATE ROLE bitbot LOGIN PASSWORD '<password>';
+CREATE DATABASE bitbot OWNER bitbot;
+```
+
+and allow the bot's host in `pg_hba.conf` (e.g. `hostssl bitbot bitbot <bot host ip>/32 scram-sha-256`),
+then reload Postgres.
+
+**TLS:** node-postgres treats `sslmode=require` as `verify-full`, so it checks the certificate against the
+host name. Use `?sslmode=verify-full` if the certificate is publicly trusted (e.g. Let's Encrypt) for the
+name in the URL, or `?sslmode=no-verify` to encrypt without checking it:
+
+```
+postgres://bitbot:<password>@psql.example.internal:5432/bitbot?sslmode=no-verify
+```
+
+If the host name only resolves on the host (`/etc/hosts`), add it to the bot's `extra_hosts:` in `compose.yaml`.
+
+## Running as another user
+
+The image runs as uid 1000 (`node`). To use another uid, set `user: "<uid>:<gid>"` on the bot service,
+`chown` the writable mounts (`plugins`, `public`, `data`) to it, and set `HOME: /tmp` under
+`environment:` (npm needs a writable home to install plugin dependencies).
+
 ## Moving between SQLite and Postgres
 
 The schema is the same on both, and `db:copy` moves the data. Stop the bot first; the target must be empty
@@ -81,8 +112,8 @@ copies in one transaction, and checks row counts.
 
 ## Updating
 
-- **Core:** tag a release in this repo (`git tag -a v0.4.0 -m … && git push origin v0.4.0`). CI publishes
-  `ghcr.io/bitrot-cafe/bitbot:0.4.0`. Bump the tag in `compose.yaml`, then `docker compose pull && docker compose up -d`.
+- **Core:** tag a release in this repo (`git tag -a v0.5.0 -m … && git push origin v0.5.0`). CI publishes
+  `ghcr.io/bitrot-cafe/bitbot:0.5.0`. Bump the tag in `compose.yaml`, then `docker compose pull && docker compose up -d`.
   Database migrations run automatically at startup (on SQLite and Postgres alike).
   With Podman's `podman-compose` and a floating tag (`:0`), recreate explicitly: `pull && down && up -d`.
 - **Settings:** `!admin config` (persisted in the database; no restart, except where marked).

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { packageVersion } from './build.js';
 
 /*
  * Plugin API version: the bot's own major.minor (package.json), so the two can't drift. Plugins declare
@@ -8,8 +8,7 @@ import { readFileSync } from 'node:fs';
  * anything may change in any minor (unstable, best effort): the check still only compares majors and
  * minors, so an older 0.x plugin loads and may need updating.
  */
-const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
-export const API_VERSION = pkg.version.split('.').slice(0, 2).join('.');
+export const API_VERSION = packageVersion.split('.').slice(0, 2).join('.');
 
 export type ApiCheck = { status: 'ok' } | { status: 'undeclared' } | { status: 'incompatible'; reason: string };
 

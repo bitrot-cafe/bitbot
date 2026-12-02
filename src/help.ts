@@ -4,15 +4,14 @@ import { appRoot } from './config.js';
 import { coreSettings } from './core-settings.js';
 import { createLogger } from './logger.js';
 import { permissionLabel } from './permissions.js';
-import type { Command } from './plugin.js';
-import { commands, leaves, modules, plugins, requiredRolesOf } from './registry.js';
+import { type BotCommand, commands, leaves, modules, plugins, requiredRolesOf } from './registry.js';
 
 /* Shared by the !help command and the generated web help page. */
 
 const log = createLogger('help');
 
 /** `id`: a module's id or a plugin's path; `key`: what `!help <key>` takes (a plugin's bitbot.id). */
-export type Section = { title: string; id: string; key: string; description?: string; commands: Command[] };
+export type Section = { title: string; id: string; key: string; description?: string; commands: BotCommand[] };
 
 /**
  * Built-in modules first, then each plugin, as runnable commands (subcommands flattened, e.g. "admin status").
@@ -27,36 +26,54 @@ export function sections(): Section[] {
       id: m.id,
       key: m.id,
       description: m.description,
-      commands: m.commands.filter((c) => commands.get(c.name) === c).flatMap(leaves).filter((c) => !c.origin),
+      commands: m.commands
+        .filter((c) => commands.get(c.name) === c)
+        .flatMap(leaves)
+        .filter((c) => !c.origin),
     })),
-    ...plugins.map((p) => ({ title: p.meta.title, id: p.path, key: p.meta.id, description: p.meta.description, commands: runnable.filter((c) => c.origin === p.path) })),
+    ...plugins.map((p) => ({
+      title: p.meta.title,
+      id: p.path,
+      key: p.meta.id,
+      description: p.meta.description,
+      commands: runnable.filter((c) => c.origin === p.path),
+    })),
   ].filter((s) => s.commands.length);
 }
 
 /** Usage lines for a group's subcommands, shown when the group itself is run. */
-export const groupUsage = (group: Command, prefix: string) =>
+export const groupUsage = (group: BotCommand, prefix: string) =>
   leaves(group)
     .map((c) => `\`${usageLine(c, prefix)}\` — ${c.description}`)
     .join('\n');
 
 /** "!name <usage>". Pass the prefix of the guild it's shown in; default: the bot-wide prefix. */
-export const usageLine = (c: Command, prefix = coreSettings.prefix()) => `${prefix}${c.name}${c.usage ? ` ${c.usage}` : ''}`;
+export const usageLine = (c: BotCommand, prefix = coreSettings.prefix()) => `${prefix}${c.name}${c.usage ? ` ${c.usage}` : ''}`;
 
-export function whoCanUse(c: Command) {
+/** The other ways to type a (resolved) command: a subcommand's alias replaces only its own word ("!admin acc"). */
+export function aliasesOf(c: BotCommand, prefix = coreSettings.prefix()) {
+  const parent = c.name.split(' ').slice(0, -1);
+  return (c.aliases ?? []).map((a) => `${prefix}${[...parent, a].join(' ')}`);
+}
+
+export function whoCanUse(c: BotCommand) {
   const roles = requiredRolesOf(c);
   if (roles.includes('root')) return 'Bot root';
-  const parts = [
-    ...roles.map((r) => (r === 'admin' ? 'Bot admins' : `Bot role: ${r}`)),
-    ...(c.userPermissions ?? []).map(permissionLabel),
-  ];
+  const parts = [...roles.map((r) => (r === 'admin' ? 'Bot admins' : `Bot role: ${r}`)), ...(c.userPermissions ?? []).map(permissionLabel)];
   return parts.join(', ') || 'Everyone';
 }
 
-const escape = (s: string) =>
+const aliasCell = (c: BotCommand) => {
+  const also = aliasesOf(c);
+  return also.length ? `<br><small>also ${also.map((a) => `<code>${escapeHtml(a)}</code>`).join(', ')}</small>` : '';
+};
+
+const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
 
 /**
- * Write a static help page listing every command, if HELP_PAGE_PATH is set. Call after plugins load.
+ * Write a static help page listing every command, if one is configured (setting core.help_page_path, or
+ * HELP_PAGE_PATH). Call after plugins load.
  * Returns the path written, or null if not configured or the write failed.
  */
 export async function writeHelpPage(botName: string): Promise<string | null> {
@@ -68,11 +85,11 @@ export async function writeHelpPage(botName: string): Promise<string | null> {
   const body = sections()
     .map(
       (s) => `<section>
-  <h2>${escape(s.title)}</h2>${s.description ? `\n  <p>${escape(s.description)}</p>` : ''}
+  <h2>${escapeHtml(s.title)}</h2>${s.description ? `\n  <p>${escapeHtml(s.description)}</p>` : ''}
   <table>
     <thead><tr><th>Command</th><th>Description</th><th>Who can use it</th></tr></thead>
     <tbody>
-${s.commands.map((c) => `      <tr><td><code>${escape(usageLine(c))}</code></td><td>${escape(c.description)}</td><td>${escape(whoCanUse(c))}</td></tr>`).join('\n')}
+${s.commands.map((c) => `      <tr><td><code>${escapeHtml(usageLine(c))}</code>${aliasCell(c)}</td><td>${escapeHtml(c.description)}</td><td>${escapeHtml(whoCanUse(c))}</td></tr>`).join('\n')}
     </tbody>
   </table>
 </section>`,
@@ -84,7 +101,7 @@ ${s.commands.map((c) => `      <tr><td><code>${escape(usageLine(c))}</code></td>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escape(botName)} commands</title>
+<title>${escapeHtml(botName)} commands</title>
 <style>
   :root { color-scheme: light dark; --bg: #fff; --fg: #1a1a1a; --muted: #666; --line: #ddd; --code: #f2f2f2; }
   @media (prefers-color-scheme: dark) { :root { --bg: #18191c; --fg: #e6e6e6; --muted: #9a9a9a; --line: #333; --code: #26272b; } }
@@ -99,8 +116,8 @@ ${s.commands.map((c) => `      <tr><td><code>${escape(usageLine(c))}</code></td>
 </style>
 </head>
 <body>
-<h1>${escape(botName)} commands</h1>
-<p>Prefix: <code>${escape(prefix)}</code> · <code>${escape(prefix)}help &lt;plugin | command&gt;</code> in chat for details.</p>
+<h1>${escapeHtml(botName)} commands</h1>
+<p>Prefix: <code>${escapeHtml(prefix)}</code> · <code>${escapeHtml(prefix)}help &lt;plugin | command&gt;</code> in chat for details.</p>
 ${body}
 <footer>Generated ${new Date().toISOString().slice(0, 10)} from the plugins this bot has loaded.</footer>
 </body>

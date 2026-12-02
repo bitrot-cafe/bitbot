@@ -5,7 +5,7 @@ dist/
 # Environment file
 .env
 
-# Bot-managed: plugin repo clones and plugins.json (see examples/ for the example plugin)
+# Bot-managed: plugin repo clones, and your own plugins (see examples/ for the example plugin)
 plugins/
 public/
 
@@ -14,6 +14,7 @@ data/
 
 # Editor swap/backup files (an .env swap file holds secrets)
 *.swp
+*.kate-swp
 *.swo
 *~
 .env.*
