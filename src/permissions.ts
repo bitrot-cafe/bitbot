@@ -1,4 +1,5 @@
-import type { Guild, GuildMember, Message, PermissionString } from '@fluxerjs/core';
+import type { Guild, GuildMember, PermissionString } from '@fluxerjs/core';
+import type { Caller } from './context.js';
 import { type BotCommand, requiredRolesOf } from './registry.js';
 import { rolesOf } from './roles.js';
 
@@ -67,14 +68,17 @@ export function permissionsIn(member: GuildMember, guild: Guild, channelId: stri
   return channel ? member.permissionsIn(channel) : member.permissions;
 }
 
-/** Why `message.author` can't run `command` here, as a reply; null when they can. */
-export async function checkAccess(message: Message, command: BotCommand): Promise<string | null> {
-  const held = await rolesOf(message.author);
+/**
+ * Why the caller can't run `command` here, as a reply; null when they can. Uses the caller's guild and
+ * member lookups, so a command run right after shares them.
+ */
+export async function checkAccess(caller: Caller, command: BotCommand): Promise<string | null> {
+  const held = await rolesOf(caller.user);
   const root = held.has('root');
   const missingRole = root ? undefined : requiredRolesOf(command).find((r) => !held.has(r));
   if (missingRole) return `🔒 Only ${roleLabel(missingRole)} can use this.`;
-  if ((command.guildOnly || command.userPermissions?.length) && !message.guildId) return '🔒 This only works in a server.';
-  const missing = await findMissingPermissions(message, root ? { ...command, userPermissions: [] } : command);
+  if ((command.guildOnly || command.userPermissions?.length) && !caller.guildId) return '🔒 This only works in a server.';
+  const missing = await findMissingPermissions(caller, root ? { ...command, userPermissions: [] } : command);
   return missingPermissionsReply(missing);
 }
 
@@ -87,19 +91,20 @@ export const roleLabel = (role: string) =>
  * channel (roles + channel overwrites). Throws if the guild or channel can't be loaded: the command
  * then doesn't run, rather than being checked against guild-wide permissions.
  */
-async function findMissingPermissions(message: Message, command: BotCommand) {
+async function findMissingPermissions(caller: Caller, command: BotCommand) {
   const missing = { bot: [] as PermissionString[], user: [] as PermissionString[] };
-  if (!message.guildId) return missing; // DMs: nothing to check
-  const guild = await message.resolveGuild();
+  if (!caller.guildId) return missing; // DMs: nothing to check
+  const guild = await caller.guild();
   // A guild message whose guild can't be loaded: the permissions can't be checked, so don't run it.
-  if (!guild) throw new Error(`Couldn't load guild ${message.guildId} to check permissions`);
+  if (!guild) throw new Error(`Couldn't load guild ${caller.guildId} to check permissions`);
 
   // The channel itself, so its overwrites count: from the cache, else the API. If it can't be resolved,
   // refuse rather than fall back to guild-wide permissions, which would ignore a channel-level deny.
   let channel: Parameters<GuildMember['permissionsIn']>[0] | null = null;
   const resolveChannel = async () => {
-    channel ??= (guild.channels.get(message.channelId) ?? (await message.resolveChannel().catch(() => null))) as typeof channel;
-    if (!channel) throw new Error(`Couldn't load channel ${message.channelId} to check permissions`);
+    channel ??= (guild.channels.get(caller.channelId) ??
+      (await caller.client.channels.resolve(caller.channelId).catch(() => null))) as typeof channel;
+    if (!channel) throw new Error(`Couldn't load channel ${caller.channelId} to check permissions`);
     return channel;
   };
   const check = async (getMember: () => Promise<GuildMember>, wanted: PermissionString[] = []) => {
@@ -109,7 +114,11 @@ async function findMissingPermissions(message: Message, command: BotCommand) {
   };
 
   missing.bot = await check(async () => guild.members.me ?? guild.members.fetchMe(), command.botPermissions);
-  missing.user = await check(() => guild.members.resolve(message.author.id), command.userPermissions);
+  missing.user = await check(async () => {
+    const member = await caller.member();
+    if (!member) throw new Error(`Couldn't load member ${caller.user.id} to check permissions`);
+    return member;
+  }, command.userPermissions);
   return missing;
 }
 

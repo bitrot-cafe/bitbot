@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clip, code, fitMessage, oneLine } from '../src/text.js';
+import { clip, code, fitMessage, oneLine, plain } from '../src/text.js';
 
 test('code: one line, no backtick breaking out, cut to a length', () => {
   assert.equal(code('a`b'), '`aˋb`');
@@ -34,4 +34,13 @@ test('fitMessage cuts at a line break (no code span left open); clip never split
   assert.equal(clip('ab😀cd', 3), 'ab…');
   assert.equal(clip('ab😀cd', 4), 'ab…'); // room for 3 units would split the emoji
   assert.equal(clip('ab😀cd', 5), 'ab😀…');
+});
+
+test('plain: one line, markdown escaped, so a description shows as written', () => {
+  assert.equal(
+    plain('**bold** [click](https://x) ||spoiler|| `c` _i_ ~s~'),
+    '\\*\\*bold\\*\\* \\[click\\](https://x) \\|\\|spoiler\\|\\| \\`c\\` \\_i\\_ \\~s\\~',
+  );
+  assert.equal(plain('a\n✅ fake'), 'a ✅ fake');
+  assert.equal(plain('x'.repeat(400)).length, 300);
 });

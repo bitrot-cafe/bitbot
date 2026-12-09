@@ -52,7 +52,8 @@ const git = (dir: string, ...args: string[]) =>
   sh('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...args], { cwd: dir }).then((r) =>
     r.stdout.trim(),
   );
-const pkg = (id: string, extra: object = {}) => JSON.stringify({ name: id, version: '1.2.3', bitbot: { api: '0.4', id, ...extra } });
+const pkg = (id: string, extra: object = {}) =>
+  JSON.stringify({ name: id, version: '1.2.3', bitbot: { api: '0.4', fluxer: '3', id, ...extra } });
 /** A plugin folder: package.json (with a "bitbot" block unless `meta` is null) and an index.ts. */
 async function plugin(dir: string, id: string, { meta = pkg(id), index = true }: { meta?: string | null; index?: boolean } = {}) {
   await mkdir(dir, { recursive: true });
@@ -111,6 +112,7 @@ test('package.json metadata: the bitbot block, npm fields, and what makes it a p
       dependencies: { sharp: '^1' },
       bitbot: {
         api: '0.4',
+        fluxer: '>=3.4 <5',
         id: 'x',
         title: 'Ex',
         roles: ['x-host'],
@@ -129,6 +131,7 @@ test('package.json metadata: the bitbot block, npm fields, and what makes it a p
       description: 'Does x',
       repository: 'https://example.com/x',
       api: '0.4',
+      fluxer: '>=3.4 <5',
       roles: ['x-host'],
       cooldown: { seconds: 60, per: 'guild' },
       config: { channel: { type: 'id', description: 'Where', perGuild: true } },
@@ -161,6 +164,16 @@ test('package.json metadata: the bitbot block, npm fields, and what makes it a p
   assert.match(problem({ id: 'x', config: { k: { type: 'string', description: '', secrett: true } } })!, /unknown field "secrett"/);
   assert.match(problem({ id: 'x', config: { k: { type: 'string', description: '', env: true } } })!, /"env" is a variable name/);
   assert.match(problem({ id: 'x', allowScripts: ['--evil'] })!, /allowScripts/);
+  assert.match(problem({ id: 'x', api: '0.6.0' })!, /bitbot.api/);
+  assert.match(problem({ id: 'x', api: '0.6`\n✅' })!, /bitbot.api/);
+  assert.match(problem({ id: 'x', api: `0.${'6'.repeat(3000)}` })!, /bitbot.api/);
+  assert.match(problem({ id: 'x', config: { k: { type: 'string', description: 'x'.repeat(301) } } })!, /one line of at most 300/);
+  assert.match(problem({ id: 'x', config: { k: { type: 'string', description: 'ok\n✅ fake' } } })!, /one line of at most 300/);
+  assert.match(problem({ id: 'x', config: { k: { type: 'string', description: '', env: 'key`\n' } } })!, /"env" must be upper case/);
+  assert.match(problem({ id: 'x', fluxer: 'three' })!, /bitbot.fluxer/);
+  assert.match(problem({ id: 'x', fluxer: '3`\n✅ API 0.6' })!, /bitbot.fluxer/);
+  assert.match(problem({ id: 'x', fluxer: `3 || ${'3.0.0 || '.repeat(10)}3` })!, /bitbot.fluxer/);
+  assert.equal(problem({ id: 'x', api: '0.6', fluxer: '>=3.4 <5' }), null);
   assert.match(problem({ id: 'x', title: 'x'.repeat(65) })!, /longer than 64/);
   assert.match(problem({ id: 'x', title: 'Ex`\n✅ API 0.4' })!, /line breaks, control characters or backticks/);
   assert.match(problem({ id: 'x', config: { 'k"\n✅': { type: 'string', description: '' } } })!, /setting name "k\\"\\n✅"/); // quoted, on one line

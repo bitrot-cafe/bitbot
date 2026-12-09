@@ -2,6 +2,7 @@ import { parseCooldown } from './cooldown.js';
 import type { Cooldown } from './plugin.js';
 import type { SettingDef } from './settings.js';
 import { isName, isObject } from './checks.js';
+import { API_PATTERN, FLUXER_RANGE_MAX, validFluxerRange } from './version.js';
 
 /*
  * A plugin's metadata: its package.json. A folder is a plugin when its package.json has a "bitbot" object;
@@ -12,7 +13,8 @@ import { isName, isObject } from './checks.js';
  *     "name": "bitbot-plugin-whoami", "version": "1.0.0", "description": "...", "author": "...",
  *     "repository": "https://...",
  *     "bitbot": {
- *       "api": "0.5",            // the bot API it needs
+ *       "api": "0.6",            // the bot API it needs
+ *       "fluxer": "3",           // the fluxer.js versions it works with (semver range), required
  *       "id": "whoami",          // its data identity: settings scope, store namespace (unique)
  *       "title": "Who Am I",     // display name (default: the id)
  *       "roles": ["..."],        // bot roles it defines (for permissions.yaml)
@@ -31,6 +33,8 @@ export type PluginMeta = {
   description?: string;
   repository?: string;
   api?: string;
+  /** The fluxer.js versions it works with: a semver range ("3", "3 || 4"). */
+  fluxer?: string;
   roles?: string[];
   cooldown?: Cooldown;
   config?: Record<string, SettingDef>;
@@ -54,6 +58,8 @@ function checkSetting(key: string, def: unknown): string | null {
   if (!isObject(def)) return `setting "${key}" must be an object`;
   if (!SETTING_TYPES.has(def.type as string)) return `setting "${key}": "type" must be one of ${[...SETTING_TYPES].join(', ')}`;
   if (typeof def.description !== 'string') return `setting "${key}" needs a "description"`;
+  if (def.description.length > 300 || /[\p{Cc}\u2028\u2029]/u.test(def.description))
+    return `setting "${key}": "description" must be one line of at most 300 characters`;
   const types: Record<string, string[]> = {
     default: ['string', 'number', 'boolean'],
     required: ['boolean'],
@@ -70,6 +76,8 @@ function checkSetting(key: string, def: unknown): string | null {
     if (!types[field].includes(typeof value)) return `setting "${key}": "${field}" must be ${types[field].join(' or ')}`;
   }
   if (def.env === true) return `setting "${key}": "env" is a variable name, or false`;
+  if (typeof def.env === 'string' && !/^[A-Z][A-Z0-9_]{0,63}$/.test(def.env))
+    return `setting "${key}": "env" must be upper case letters, digits and "_" (e.g. "LASTFM_API_KEY")`;
   return null;
 }
 
@@ -96,9 +104,13 @@ export function parseMeta(packageJson: string | null): { meta: PluginMeta } | { 
   else if (RESERVED_IDS.has(id)) problems.push(`"bitbot.id" "${id}" is reserved`);
   const title = str(b.title) ?? id ?? '';
 
-  for (const field of ['api', 'title'] as const) {
+  for (const field of ['api', 'fluxer', 'title'] as const) {
     if (b[field] !== undefined && typeof b[field] !== 'string') problems.push(`"bitbot.${field}" must be a string`);
   }
+  // Shown in the prompts root approves: checked here, so a repo can't put its own text there.
+  if (typeof b.api === 'string' && !API_PATTERN.test(b.api.trim())) problems.push('"bitbot.api" must be major.minor, e.g. "0.6"');
+  if (typeof b.fluxer === 'string' && !validFluxerRange(b.fluxer.trim()))
+    problems.push(`"bitbot.fluxer" must be a semver range (e.g. "3" or "3 || 4"), at most ${FLUXER_RANGE_MAX} characters`);
   // Shown in every list line and as embed titles, and in the prompts root approves: one plain line.
   if (title.length > 64) problems.push('"bitbot.title" is longer than 64 characters');
   else if (/[\p{Cc}\u2028\u2029`]/u.test(title))
@@ -145,6 +157,7 @@ export function parseMeta(packageJson: string | null): { meta: PluginMeta } | { 
       description: str(pkg.description),
       repository: nameOrField(pkg.repository, 'url'),
       api: str(b.api),
+      fluxer: str(b.fluxer),
       roles,
       cooldown,
       config,

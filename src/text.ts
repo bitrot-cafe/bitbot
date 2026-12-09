@@ -42,3 +42,9 @@ export const oneLine = (text: string) => text.replace(/[\p{Cc}\u2028\u2029]+/gu,
  * message around it (a fake "✅" in a prompt), so it's flattened.
  */
 export const code = (text: string, max = 200) => `\`${clip(oneLine(text), max).replace(/`/g, 'ˋ')}\``;
+
+/**
+ * Text shown as prose (not in a code span), e.g. a plugin's setting description: markdown that could add
+ * emphasis, spoilers or masked links is escaped, so it shows as written. One line, at most `max` characters.
+ */
+export const plain = (text: string, max = 300) => clip(oneLine(text), max).replace(/[\\*_~|[\]`]/g, '\\$&');

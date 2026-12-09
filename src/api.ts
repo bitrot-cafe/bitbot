@@ -5,6 +5,7 @@ import { createLogger } from './logger.js';
 import { permissionLabel, permissionsIn } from './permissions.js';
 import { canActOn, hasRole, hasStaffFlag, rolesOf } from './roles.js';
 import { audit } from './audit.js';
+import { newPluginSignal } from './guard.js';
 import { botInviteUrl } from './invite.js';
 import type { BotAPI } from './plugin.js';
 import { configFor } from './settings.js';
@@ -25,6 +26,7 @@ export function botApiFor(path: string, id: string): BotAPI {
     config: configFor(scope),
     store: createStore(scope),
     log: createLogger(path, 'plugin'),
+    signal: newPluginSignal(path),
     audit: (entry) => audit(scope, entry),
     fluxer,
     prefixFor: (guildId) => coreSettings.prefix(guildId),

@@ -1,4 +1,5 @@
 import type { Client, Message } from '@fluxerjs/core';
+import type { Caller } from './context.js';
 import { onReactions, sameEmoji } from './reactions.js';
 import { hasRole } from './roles.js';
 
@@ -62,12 +63,12 @@ export async function ask(text: string, { client, send, mayAnswer, timeoutMs = 1
 /** Anyone holding bot root. */
 export const anyRoot = (client: Client) => (userId: string) => hasRole({ id: userId, client }, 'root');
 
-/** Ask the author of `message` to confirm. Resolves true on ✅; false on ❌ or after the timeout. */
-export async function confirm(message: Message, text: string, { timeoutMs = 120_000 } = {}) {
+/** Ask whoever ran the command to confirm (a reply). Resolves true on ✅; false on ❌ or after the timeout. */
+export async function confirm(caller: Pick<Caller, 'client' | 'reply' | 'user'>, text: string, { timeoutMs = 120_000 } = {}) {
   const { answer, prompt } = await ask(text, {
-    client: message.client,
-    send: (t) => message.reply(t),
-    mayAnswer: (userId) => userId === message.author.id,
+    client: caller.client,
+    send: (t) => caller.reply(t),
+    mayAnswer: (userId) => userId === caller.user.id,
     timeoutMs,
   });
   return { ok: answer === true, prompt };

@@ -191,7 +191,8 @@ A plugin is a folder with a `package.json` that has a `"bitbot"` object, and an 
   "author": "JohnPluginman",
   "repository": "https://example.com/cool-plugin",
   "bitbot": {
-    "api": "0.5",
+    "api": "0.6",
+    "fluxer": "3",
     "id": "cool",
     "title": "Cool Plugin",
     "roles": ["cool-host"],
@@ -202,6 +203,8 @@ A plugin is a folder with a `package.json` that has a `"bitbot"` object, and an 
 }
 ```
 
+- `api` and `fluxer` (both required): the bot API version and the fluxer.js versions (a semver range) the
+  plugin works with. See "Plugin API versions" below.
 - `id` (required): lower case letters, digits, `-`. It names the plugin's settings and data, so keep it
   stable; a local dev copy and the published copy share it (only one can be enabled).
 - `title`: display name (default: the id). `roles`: bot roles its commands use, so permissions.yaml can
@@ -231,27 +234,39 @@ const plugin: PluginFactory = (bot) => ({
       userPermissions: [], // the caller must have these (implies server-only)
       requiredRole: undefined, // optional: a bot role; 'admin'/'root' mount it as !admin cool / !root cool
       cooldown: 30, // optional: seconds per user, or { seconds, per: 'user' | 'guild' | 'bot' }, or a list
-      run: async (message, args, rest, ctx) => {
-        if (!rest) return ctx.usage(); // replies with the usage line; this use isn't charged to the cooldown
-        const where = bot.config.get('channel', message.guildId);
-        return message.reply(`cool ${rest}${where ? ` (in <#${where}>)` : ''}`);
+      run: async (ctx) => {
+        if (!ctx.rest) return ctx.usage(); // replies with the usage line; this use isn't charged to the cooldown
+        const where = bot.config.get('channel', ctx.guildId ?? undefined);
+        return ctx.reply(`cool ${ctx.rest}${where ? ` (in <#${where}>)` : ''}`);
       },
     },
   ],
-  setup: ({ client, log }) => log.info('connected'), // optional: runs once connected (or when loaded later)
-  stop: () => {}, // optional: runs on shutdown
+  setup: ({ client }) => bot.log.info(`connected as ${client.user?.username}`), // optional: once connected (or when loaded later)
+  stop: () => {}, // optional: runs on shutdown, after bot.signal has aborted
 });
 
 export default plugin;
 ```
 
 - **`bot`** gives `fluxer` (the `@fluxerjs/core` library, the same instance the bot uses), `config`,
-  `store`, `log`, `audit`, `prefixFor(guildId)`, `inviteUrl(client)`, `hasRole`, `rolesOf`, `canActOn`
+  `store`, `log`, `signal`, `audit`, `prefixFor(guildId)`, `inviteUrl(client)`, `hasRole`, `rolesOf`, `canActOn`
   (immunity: check it before acting on a user), `hasStaffFlag`, `permissionLabel`, `permissionsIn` and
   `resolveLimit` (an instance limit for a guild, from `client.fetchInstance()`). The full list is the `BotAPI` type in `src/plugin.ts`. Settings are readable in the factory too.
-- **`ctx`** (the 4th argument to `run`): `ctx.prefix` (this guild's), `ctx.usage(note?)` (reply with the
-  standard usage line for bad input) and `ctx.refund()` (nothing happened, for a reason you've told the
-  user). A use is charged against the cooldown only when it finishes without either and without throwing.
+- **`ctx`** (what `run` gets, the `CommandContext` type in `src/plugin.ts`):
+  - what was typed: `args` (the words after the command), `rest` (the same text, spacing kept), `prefix`
+    (this guild's), `invokedAs` (the command path as typed, aliases included);
+  - who and where: `user`, `guildId` (null in DMs), `isDM`, `channelId`, `client`, `guild()` and
+    `member()` (looked up once per run, shared with the bot's own access check), `attachments`;
+  - answering: `reply(...)` (returns the message sent, to edit it or add reactions), `dm(...)`,
+    `react(emoji)`, `typing()`. `reply` and `dm` reject like the fluxer.js calls they wrap: a DM fails when
+    the user doesn't accept DMs from the bot, so catch it and say so (see the built-in invite plugin);
+  - `usage(note?)` (reply with the standard usage line for bad input) and `refund()` (nothing happened, for
+    a reason you've told the user). A use is charged against the cooldown only when it finishes without
+    either and without throwing;
+  - `signal` (aborted when the bot stops; it outlives the command, so remove a listener you add to it when
+    your work ends) and `message` (the invoking message, for anything else; it can be null, so check it).
+- **`setup`** gets `{ client }`. Whatever it starts (timers, listeners on anything but the client,
+  connections) must end when `bot.signal` aborts, or in `stop`.
 - **Don't import runtime values from `@fluxerjs/core` or the bot.** Use `bot.fluxer.*` and `bot.*`.
   `import type` is fine. Don't read `process.env`: declare a setting.
 - **Files:** never write into your plugin's folder (repo clones are reset on every start, and `builtin/` is
@@ -268,29 +283,40 @@ export default plugin;
 ### Plugin API versions
 
 The plugin API (the `bot` object and the plugin format) is versioned with the bot itself: its version is
-the bot's `major.minor`, currently **0.5** (`src/version.ts` reads it from `package.json`). From 1.0 on,
+the bot's `major.minor`, currently **0.6** (`src/version.ts` reads it from `package.json`). From 1.0 on,
 a minor release only adds to the API and a new major may break plugins. **While the bot is on 0.x,
 anything can change in any minor release**: plugins are best effort and may need updating. 0.4 changed
 the plugin format (metadata moved into package.json), so 0.3 plugins don't load until updated. 0.5
 replaced `bot.limits` with `bot.resolveLimit`, and took the bot-set `origin` and `requiredRoles` off
-`Command`.
+`Command`. 0.6 gave commands a context (`run(ctx)` instead of `run(message, args, rest, ctx)`), reduced
+`setup`'s argument to `{ client }`, added `bot.signal`, and made the `fluxer` range required.
 
-**fluxer.js is part of the API.** Plugins get the library itself (`bot.fluxer`, and its types), so its
-major version is part of the contract: bot API 0.x means **fluxer.js 3.x**. Moving to a new fluxer.js
-major is a breaking API change (a major bump from 1.0 on; called out in the release notes on 0.x), never
-a routine dependency update. `!about` shows the fluxer.js version in use.
+**fluxer.js is a second version, declared separately.** The bot's version covers what the bot owns: the
+context's fields and functions, `bot.*`, the package.json fields, settings and storage. The objects plugins
+get from fluxer.js (`ctx.user`, `ctx.guild()`, the message `reply` returns, `bot.fluxer` itself) follow
+fluxer.js's own versions. So a plugin declares both: `"api": "0.6"` and `"fluxer": "3"`, a semver range
+(`"3"`, `"3 || 4"`, `">=3.4 <5"`) matched against the fluxer.js the bot runs (`!about` shows it).
 
-`"api": "0.5"` means "0.5 or later, within 0.x". The bot checks this **before running any of the plugin's
+When the bot moves to a new fluxer.js major, that's a bot **minor** release: plugins whose range doesn't
+include it aren't loaded until their author widens the range (after checking the plugin against it). A bot
+major only happens when the bot's own API breaks. The bot adopts fluxer.js majors on its own schedule, and
+may skip one: each adoption costs plugin authors a check.
+
+`"api": "0.6"` means "0.6 or later, within 0.x". The bot checks both **before running any of the plugin's
 code**:
 
 | Plugin declares | Result |
 |---|---|
-| A compatible version (same major, minor ≤ the bot's) | loads |
-| Nothing | loads, with a warning in the log channel |
-| An incompatible version | **not loaded**; shown with the reason in `!root plugins list`. `DEBUG=true` loads it anyway, with a warning. |
+| A compatible API version (same major, minor ≤ the bot's) and a `fluxer` range including the bot's | loads |
+| An incompatible or missing API version, or a missing `fluxer` range, or one excluding the bot's fluxer.js | **not loaded**; shown with the reason in `!root plugins list`. `DEBUG=true` loads it anyway, with a warning. |
+| A malformed `api` or `fluxer` (not `major.minor`; not a semver range, or over 64 characters) | **can't be enabled** (a problem with its package.json, like a missing id) |
 
-`!root plugins add`, `update` and `enable` show each plugin's compatibility (✅ API version, ⚠️ undeclared,
-⛔ won't load) **before** you confirm; `info` shows it as ✅ / ⚠️ / ❌ next to the bot's version.
+Both are required: a plugin that doesn't say what it was written for can't be checked. If the bot can't
+read its own fluxer.js version, no plugin loads (the log says why).
+
+`!root plugins add`, `update` and `enable` show each plugin's compatibility (✅ API version and fluxer.js
+range, ⛔ won't load) **before** you confirm; `info` shows both as ✅ / ⚠️ / ❌
+next to the bot's versions.
 
 ## Development vs production bots
 

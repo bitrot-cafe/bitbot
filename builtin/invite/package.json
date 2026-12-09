@@ -5,7 +5,8 @@
   "description": "DMs a link that adds the bot to a server. Not enabled by default; root can enable it (root plugins enable invite).",
   "author": "bitbot",
   "bitbot": {
-    "api": "0.5",
+    "api": "0.6",
+    "fluxer": "3",
     "id": "invite",
     "title": "Invite"
   }

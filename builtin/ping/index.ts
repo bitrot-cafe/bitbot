@@ -2,7 +2,7 @@
 import type { PluginFactory } from 'bitbot';
 
 const plugin: PluginFactory = () => ({
-  commands: [{ name: 'ping', description: 'Replies with Pong!', run: (message) => message.reply('Pong!') }],
+  commands: [{ name: 'ping', description: 'Replies with Pong!', run: (ctx) => ctx.reply('Pong!') }],
 });
 
 export default plugin;

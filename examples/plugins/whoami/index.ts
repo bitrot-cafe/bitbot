@@ -30,16 +30,17 @@ const plugin: PluginFactory = (bot) => {
     description: 'Show what the bot knows about you (or another user), including access level.',
     usage: '[@user]',
     botPermissions: ['EmbedLinks'],
-    run: async (message, [target], _rest, ctx) => {
+    run: async (ctx) => {
+      const [target] = ctx.args;
       // Accept a mention or a raw user ID; default to the caller.
-      const targetId = target ? (parseUserMention(target) ?? (/^\d+$/.test(target) ? target : null)) : message.author.id;
+      const targetId = target ? (parseUserMention(target) ?? (/^\d+$/.test(target) ? target : null)) : ctx.user.id;
       if (!targetId) return ctx.usage();
       let user: User;
       try {
         // Fetch so flags are always present (gateway users can be partial).
-        user = await message.client.users.fetch(targetId);
+        user = await ctx.client.users.fetch(targetId);
       } catch {
-        return message.reply(`Couldn't find user \`${target}\`.`);
+        return ctx.reply(`Couldn't find user \`${target}\`.`);
       }
       const staff = await hasStaffFlag(user);
 
@@ -54,12 +55,12 @@ const plugin: PluginFactory = (bot) => {
           { name: 'Instance staff', value: staff ? 'yes' : 'no', inline: true },
         );
 
-      const guild = await message.resolveGuild();
+      const guild = await ctx.guild();
       const member = guild ? await guild.members.resolve(user.id).catch(() => null) : null;
       if (guild && !member) {
         embed.addFields({ name: 'This server', value: 'Not a member' });
       } else if (guild && member) {
-        const perms = permissionsIn(member, guild, message.channelId);
+        const perms = permissionsIn(member, guild, ctx.channelId);
         const roles = member.roles.roleIds.map((id) => guild.roles.get(id)?.name).filter((name) => name && name !== '@everyone');
         const held: PermissionString[] = perms.has('Administrator') ? ['Administrator'] : NOTABLE.filter((p) => perms.has(p));
 
@@ -72,7 +73,7 @@ const plugin: PluginFactory = (bot) => {
         );
       }
 
-      return message.reply({ embeds: [embed] });
+      return ctx.reply({ embeds: [embed] });
     },
   };
 

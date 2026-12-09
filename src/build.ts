@@ -42,8 +42,8 @@ export const packageVersion: string = (() => {
 })();
 
 /**
- * The @fluxerjs/core version installed: its major is part of the plugin API (plugins get the library as
- * bot.fluxer). Its package.json isn't exported, so it's found next to the module itself.
+ * The @fluxerjs/core version installed, which plugins' declared fluxer.js ranges are checked against
+ * (version.ts). Its package.json isn't exported, so it's found next to the module itself.
  */
 const fluxerVersion: string = (() => {
   try {

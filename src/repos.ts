@@ -448,7 +448,7 @@ export type PendingUpdate = {
  * A plugin as it is at some commit. `deps`: what its lockfile installs (absent with no dependencies);
  * `problem` covers a lockfile that can't be used too.
  */
-export type PluginAt = { path: string; api?: string; problem?: string; deps?: DepsInfo };
+export type PluginAt = { path: string; api?: string; fluxer?: string; problem?: string; deps?: DepsInfo };
 
 /** The plugins in a repo at `commit` (as scanRepo would find them), read from git without checking out. */
 async function pluginsAt(name: string, commit: string) {
@@ -458,14 +458,15 @@ async function pluginsAt(name: string, commit: string) {
     const parsed = parseMeta(await file('package.json'));
     if (!parsed) return null;
     if (!('meta' in parsed)) return { path, problem: parsed.problem };
-    const { api, hasDependencies, allowScripts } = parsed.meta;
-    if (!hasDependencies) return { path, api };
+    const { api, fluxer, hasDependencies, allowScripts } = parsed.meta;
+    const versions = { path, api, fluxer };
+    if (!hasDependencies) return versions;
     const lock = await file('package-lock.json');
-    if (lock === null) return { path, api, problem: 'it has dependencies but no package-lock.json' };
+    if (lock === null) return { ...versions, problem: 'it has dependencies but no package-lock.json' };
     try {
-      return { path, api, deps: parseLock(lock, allowScripts) };
+      return { ...versions, deps: parseLock(lock, allowScripts) };
     } catch (error) {
-      return { path, api, problem: (error as Error).message };
+      return { ...versions, problem: (error as Error).message };
     }
   };
   const root = await at(name, '');

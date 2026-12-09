@@ -15,7 +15,7 @@ import { botInviteUrl } from './invite.js';
 import { onShutdown, shutdown } from './lifecycle.js';
 import { loadPlugins, startPlugins, startupWarnings, stopPlugins } from './loader.js';
 import { attachLogChannel, checkLogChannel, createLogger } from './logger.js';
-import { disabledPlugins, plugins } from './registry.js';
+import { disabledPlugins } from './registry.js';
 import { prepareRepos } from './repos.js';
 import { loadApplicationOwner, loadPermissions, setRolesClient } from './roles.js';
 import { loadSettings } from './settings.js';
@@ -83,10 +83,6 @@ client.on(Events.Ready, () => {
     });
   }
   for (const warning of startupWarnings) log.warn(warning);
-  const undeclared = plugins.filter((p) => !p.meta.api).map((p) => p.path);
-  if (undeclared.length) {
-    log.notice(`${undeclared.length} plugin(s) don't declare a bot API version`, { plugins: undeclared });
-  }
   writeHelpPage(client.user?.username ?? 'Bot');
   if (client.guilds.size === 0) {
     log.info(`Not in any guilds yet. Add the bot with:\n${botInviteUrl(client)}`);

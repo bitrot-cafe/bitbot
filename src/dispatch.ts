@@ -1,11 +1,11 @@
 import { EmbedBuilder, parsePrefixCommand, type Message } from '@fluxerjs/core';
 import { coreSettings } from './core-settings.js';
 import { humanDuration, takeCooldown, type Reservation } from './cooldown.js';
-import { runAs } from './guard.js';
+import { createContext } from './context.js';
+import { runAs, signalFor } from './guard.js';
 import { groupUsage, usageLine } from './help.js';
 import { createLogger, errorMessage, isDebug } from './logger.js';
 import { checkAccess, permissionErrorReply } from './permissions.js';
-import type { CommandContext } from './plugin.js';
 import { resolveCommand } from './registry.js';
 import { rolesOf } from './roles.js';
 import { clip } from './text.js';
@@ -51,13 +51,27 @@ export async function handleMessage(message: Message, me: string | undefined) {
 
   const resolved = resolveCommand(parsed.command, parsed.args);
   if (!resolved) return;
-  const { command, args, depth } = resolved;
+  const { command, args, depth, typed } = resolved;
   // The text after the command path, spacing kept: drop the prefix, then one word per path level.
   let rest = start.trimEnd().slice(used.length).trimStart(); // trimmed like parsePrefixCommand
   for (let i = 0; i < depth; i++) rest = rest.replace(/^\S+\s*/, '');
 
+  let counted = true;
+  const ctx = createContext(message, {
+    args,
+    rest,
+    prefix,
+    invokedAs: typed.join(' '),
+    signal: signalFor(command.origin),
+    refund: () => void (counted = false),
+    usage: async (note) => {
+      counted = false;
+      await message.reply(`Usage: \`${usageLine(command, prefix)}\`${note ? `\n${note}` : ''}`);
+    },
+  });
+
   try {
-    const problem = await checkAccess(message, command);
+    const problem = await checkAccess(ctx, command);
     if (problem) {
       // Told once a minute: asking again (or a script asking) doesn't get a reply each time.
       if (tellOnce(`${message.author.id}:${command.name}:${problem}`)) await message.reply(problem);
@@ -82,20 +96,11 @@ export async function handleMessage(message: Message, me: string | undefined) {
       }
       reservation = cooldown;
     }
-    let counted = true;
-    const ctx: CommandContext = {
-      prefix,
-      refund: () => void (counted = false),
-      usage: async (note) => {
-        counted = false;
-        await message.reply(`Usage: \`${usageLine(command, prefix)}\`${note ? `\n${note}` : ''}`);
-      },
-    };
     try {
       const run = command.run;
       // A plugin's command runs as that plugin (guard.ts): listeners and timers it starts are attributed to it.
-      if (command.origin) await runAs(command.origin, () => run(message, args, rest, ctx));
-      else await run(message, args, rest, ctx);
+      if (command.origin) await runAs(command.origin, () => run(ctx));
+      else await run(ctx);
     } catch (error) {
       reservation.release();
       throw error;

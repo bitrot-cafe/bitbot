@@ -85,20 +85,22 @@ function inherit(parent: BotCommand, child: BotCommand): BotCommand {
 
 /**
  * Find the deepest (sub)command matching `name` + `args`. Returns it with its inherited restrictions,
- * the remaining args, and how many words the command path used. Null if `name` isn't a command.
+ * the remaining args, and the command path's words as typed (lower case; aliases kept) and their count.
+ * Null if `name` isn't a command.
  */
 export function resolveCommand(name: string, args: string[]) {
   let command = lookup(name.toLowerCase());
   if (!command) return null;
-  let depth = 1;
+  const typed = [name.toLowerCase()];
   while (command.subcommands && args[0] !== undefined) {
-    const child = answering(command.subcommands, args[0].toLowerCase());
+    const word = args[0].toLowerCase();
+    const child = answering(command.subcommands, word);
     if (!child) break;
     command = inherit(command, child);
+    typed.push(word);
     args = args.slice(1);
-    depth++;
   }
-  return { command, args, depth };
+  return { command, args, depth: typed.length, typed };
 }
 
 /** Every runnable command under `command` (itself if it has `run`), with inherited restrictions. */

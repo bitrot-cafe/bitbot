@@ -1,0 +1,14 @@
+{
+  "name": "bitbot-plugin-readtext",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Example: reads an uploaded .txt file and posts its contents. A reference for ctx.attachments.",
+  "author": "bitbot",
+  "bitbot": {
+    "api": "0.6",
+    "fluxer": "3",
+    "id": "readtext",
+    "title": "Read Text"
+  }
+}

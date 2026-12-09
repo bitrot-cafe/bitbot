@@ -1,4 +1,4 @@
-import type { Client, Message, PermissionString } from '@fluxerjs/core';
+import type { Client, Guild, GuildMember, Message, MessageAttachment, MessageSendOptions, PermissionString, User } from '@fluxerjs/core';
 import type { AuditEntry } from './audit.js';
 import type { resolveLimit } from './instance.js';
 import type { createLogger, Logger } from './logger.js';
@@ -47,20 +47,60 @@ export type Command = {
   /** Child commands, e.g. "admin" -> "status". Children inherit this command's restrictions. */
   subcommands?: Command[];
   /**
-   * `args` are the words after the command (and subcommand) name; `rest` is the same text unsplit,
-   * spacing kept. `ctx` has the prefix in use and the "this didn't count" calls. Optional for a pure
-   * group: running the group shows its subcommands.
+   * What the command does. `ctx` has what was typed, who ran it and where, and how to answer (see
+   * CommandContext). Optional for a pure group: running the group shows its subcommands.
    */
-  run?: (message: Message, args: string[], rest: string, ctx: CommandContext) => Promise<unknown>;
+  run?: (ctx: CommandContext) => Promise<unknown>;
 };
 
 /**
- * Per-run helpers for a command. A use is charged against the command's cooldown when it finishes, unless
- * it threw, or called usage() or refund().
+ * One run of a command: what was typed, who ran it and where, and how to answer. A use is charged against
+ * the command's cooldown when it finishes, unless it threw, or called usage() or refund().
+ *
+ * Its own fields and functions are the bot's API; the objects it hands out (User, Guild, Message, ...)
+ * are fluxer.js's, covered by the plugin's declared fluxer.js range. Fields may be added; none will be
+ * renamed or removed within a major.
  */
 export type CommandContext = {
+  /** The words after the command (and subcommand) name. */
+  args: string[];
+  /** The same text unsplit, spacing kept. */
+  rest: string;
   /** The prefix in this guild, for hints: `${ctx.prefix}mycommand`. */
   prefix: string;
+  /** The command path as typed (lower case): an alias where one was used, e.g. "admin acc sync". */
+  invokedAs: string;
+  /** Who ran it. */
+  user: User;
+  /** The guild it was run in; null in DMs. */
+  guildId: string | null;
+  /** `guildId === null`. */
+  isDM: boolean;
+  channelId: string;
+  client: Client;
+  /** The guild, resolved once per run (cache, then API); null in DMs. */
+  guild(): Promise<Guild | null>;
+  /** The caller as a member of the guild, resolved once per run; null in DMs. */
+  member(): Promise<GuildMember | null>;
+  /** Files attached to the invoking message (empty if none). */
+  attachments: MessageAttachment[];
+  /**
+   * Reply to the caller here. Returns the message sent (to edit it or add reactions, e.g. for a menu).
+   * Rejects like the fluxer.js call it wraps (e.g. no permission to post here).
+   */
+  reply(content: string | MessageSendOptions): Promise<Message>;
+  /** Send the caller a direct message. Rejects if they don't accept DMs from the bot: catch it and say so. */
+  dm(content: string | MessageSendOptions): Promise<Message>;
+  /** React to the invoking message (does nothing if there is none). */
+  react(emoji: string): Promise<void>;
+  /** Show "typing…" in the channel, for a command that takes a while. */
+  typing(): Promise<void>;
+  /**
+   * Aborted when the plugin stops (the bot shutting down): end long work and waits early. The same as
+   * `bot.signal` for now, so it outlives the command: remove a listener you add to it when your work ends
+   * (or add it with `{ once: true }` and still remove it then).
+   */
+  signal: AbortSignal;
   /**
    * The input was wrong: reply with the command's standard usage line (its `usage`, with this guild's
    * prefix), plus `note` if given, and don't charge the cooldown. `return ctx.usage()`.
@@ -68,6 +108,11 @@ export type CommandContext = {
   usage(note?: string): Promise<void>;
   /** This use didn't count (nothing happened, for a reason you've told the user): don't charge the cooldown. */
   refund(): void;
+  /**
+   * The message that invoked the command: for what the context doesn't cover. Null when a command is run
+   * some other way, so check it.
+   */
+  message: Message | null;
 };
 
 export type CooldownLimit = { seconds: number; per: 'user' | 'guild' | 'bot' };
@@ -83,11 +128,16 @@ export type Plugin = {
   /**
    * Runs once, after the bot first connects: register event listeners, start timers.
    * A throw is logged; the plugin stays loaded (its commands work), only what setup didn't get to is
-   * missing. Over 30 s, the bot stops waiting for it (it keeps running). A listener you attach to the client that throws is logged under your plugin's
-   * name; the other listeners still run.
+   * missing. Over 30 s, the bot stops waiting for it (it keeps running). A listener you attach to the
+   * client that throws is logged under your plugin's name; the other listeners still run.
+   * Whatever setup starts (timers, listeners on anything but the client, connections) must end when
+   * `bot.signal` aborts, or in `stop`.
    */
   setup?: (ctx: PluginContext) => void | Promise<void>;
-  /** Runs on shutdown, alongside the other plugins' stops: clear timers, flush state. Given 2 s. */
+  /**
+   * Runs on shutdown, alongside the other plugins' stops, after `bot.signal` has aborted: clear timers,
+   * flush state. Given 2 s.
+   */
   stop?: () => void | Promise<void>;
 };
 
@@ -99,14 +149,9 @@ export type PluginConfig = {
   missing(): string[];
 };
 
-/** What setup receives. The same config, store and log are on the factory's `bot` object. */
+/** What setup receives. Config, store and log are on the factory's `bot` object. */
 export type PluginContext = {
   client: Client;
-  /** Logger labelled as this plugin (by its path) in the log channel. */
-  log: Logger;
-  config: PluginConfig;
-  /** Key/value storage, private to this plugin; .guild(id) and .user(id) narrow it (see Store). */
-  store: Store;
 };
 
 export type { AuditEntry, Json, SettingDef, SettingType, SettingValue, Store };
@@ -130,6 +175,11 @@ export type BotAPI = {
   /** Logger labelled as this plugin in the log channel. */
   log: Logger;
   /**
+   * Aborted when the plugin stops: at shutdown, before its `stop` runs, or when its load took too long
+   * (its code may still be running). Pass it to fetch() and friends, and end timers and loops on it.
+   */
+  signal: AbortSignal;
+  /**
    * Record an action in the bot's audit log, under this plugin's name: anything an administrator may
    * later ask "who did that?" about (a ban, a role change, a deleted account). Never throws.
    */
@@ -139,8 +189,10 @@ export type BotAPI = {
    * (EmbedBuilder, Events, parseUserMention, ...) instead of importing the package: a plugin folder
    * mounted outside the bot can't resolve it, and a second copy wouldn't match the core's objects.
    * Types are fine to import directly: `import type { Message } from '@fluxerjs/core'`.
-   * Its major version is part of the plugin API: bot API 0.x is fluxer.js 3.x, and moving to a new
-   * fluxer.js major is a breaking API change (`!about` shows the version in use).
+   * fluxer.js isn't covered by the bot's API version: it's a second version, declared separately. A plugin
+   * states the fluxer.js versions it works with as a semver range in its package.json
+   * (`"bitbot": { "fluxer": "3" }`), and isn't loaded on a bot whose fluxer.js is outside it. The bot moves
+   * to a new fluxer.js major in a minor release (`!about` shows the version in use).
    */
   fluxer: typeof import('@fluxerjs/core');
   /**

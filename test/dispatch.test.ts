@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 import type { Message } from '@fluxerjs/core';
-import type { Command } from '../src/plugin.js';
+import type { Command, CommandContext } from '../src/plugin.js';
 
 // See repos.test.ts: PLUGINS_DIR first, then dynamic imports.
 process.env.PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-dispatch-'));
@@ -35,10 +35,10 @@ beforeEach(() => {
 });
 
 /** What a command saw when it ran (read through last(): asserts would narrow the variable). */
-let seen: { name: string; args: string[]; rest: string } | null = null;
+let seen: { name: string; args: string[]; rest: string; invokedAs: string } | null = null;
 const last = () => seen;
-const record = (name: string) => async (_m: Message, args: string[], rest: string) => {
-  seen = { name, args, rest };
+const record = (name: string) => async (ctx: CommandContext) => {
+  seen = { name, args: ctx.args, rest: ctx.rest, invokedAs: ctx.invokedAs };
 };
 
 const echo: Command = { name: 'echo', description: '', cooldown: 0, run: record('echo') };
@@ -53,17 +53,42 @@ const limited: Command = {
   name: 'slow',
   description: '',
   cooldown: 10,
-  run: async (_m, args, _rest, ctx) => {
+  run: async (ctx) => {
     calls++;
-    if (args[0] === 'refund') ctx.refund();
-    if (args[0] === 'usage') return ctx.usage();
-    if (args[0] === 'throw') throw new Error('boom');
+    if (ctx.args[0] === 'refund') ctx.refund();
+    if (ctx.args[0] === 'usage') return ctx.usage();
+    if (ctx.args[0] === 'throw') throw new Error('boom');
   },
 };
 const adminOnly: Command = { name: 'secret', description: '', requiredRole: 'admin', run: record('secret') };
 const serverOnly: Command = { name: 'here', description: '', guildOnly: true, cooldown: 0, run: record('here') };
-for (const c of [echo, group, limited, adminOnly, serverOnly]) commands.set(c.name, c);
+let inspected: Record<string, unknown> | null = null;
+const inspect: Command = {
+  name: 'inspect',
+  aliases: ['insp'],
+  description: '',
+  cooldown: 0,
+  run: async (ctx) => {
+    const guild = await ctx.guild();
+    const again = await ctx.guild();
+    const member = (await ctx.member()) as unknown as { id: string } | null;
+    inspected = {
+      user: ctx.user.id,
+      guildId: ctx.guildId,
+      isDM: ctx.isDM,
+      channelId: ctx.channelId,
+      invokedAs: ctx.invokedAs,
+      sameGuild: guild === again,
+      member: member?.id ?? null,
+      attachments: ctx.attachments.length,
+      aborted: ctx.signal.aborted,
+      hasMessage: ctx.message !== null,
+    };
+  },
+};
+for (const c of [echo, group, limited, adminOnly, serverOnly, inspect]) commands.set(c.name, c);
 
+let guildLookups = 0;
 /** A message from `author`, in a guild or a DM; its replies are collected. */
 function message(content: string, { guildId = null as string | null, author = 'u1' } = {}) {
   const replies: unknown[] = [];
@@ -72,9 +97,13 @@ function message(content: string, { guildId = null as string | null, author = 'u
     guildId,
     channelId: 'c1',
     author: { id: author, bot: false },
+    attachments: new Map(),
     reply: async (r: unknown) => void replies.push(r),
     // No permissions declared by these commands, so the guild is all checkAccess needs.
-    resolveGuild: async () => ({ channels: new Map(), members: {} }),
+    resolveGuild: async () => {
+      guildLookups++;
+      return { channels: new Map(), members: { resolve: async (id: string) => ({ id, member: true }) } };
+    },
   };
   return { m: m as unknown as Message, replies };
 }
@@ -87,7 +116,7 @@ const send = async (content: string, opts?: Parameters<typeof message>[1]) => {
 
 test('prefix or a mention; the text after the command keeps its spacing', async () => {
   await send('!echo  a   b ');
-  assert.deepEqual(last(), { name: 'echo', args: ['a', 'b'], rest: 'a   b' });
+  assert.deepEqual(last(), { name: 'echo', args: ['a', 'b'], rest: 'a   b', invokedAs: 'echo' });
   await send(`<@${BOT}> echo hi`);
   assert.equal(last()?.rest, 'hi');
   await send(`<@!${BOT}>echo hi`);
@@ -112,9 +141,9 @@ test('a guild with its own prefix: only that one works there (and a mention); DM
 
 test('subcommands (and their aliases): rest is what follows the whole path', async () => {
   await send('!GRP   sub  x  y');
-  assert.deepEqual(last(), { name: 'grp sub', args: ['x', 'y'], rest: 'x  y' });
+  assert.deepEqual(last(), { name: 'grp sub', args: ['x', 'y'], rest: 'x  y', invokedAs: 'grp sub' });
   await send('!grp s\tz');
-  assert.deepEqual(last(), { name: 'grp sub', args: ['z'], rest: 'z' });
+  assert.deepEqual(last(), { name: 'grp sub', args: ['z'], rest: 'z', invokedAs: 'grp s' });
   const replies = await send('!grp'); // a group alone lists what's in it
   assert.match(String(replies[0]), /!grp sub/);
 });
@@ -146,4 +175,26 @@ test("refusals: the reason is given once a minute, not at every try; the command
   assert.match(String((await send('!here'))[0]), /only works in a server/);
   await send('??here', { guildId: GUILD }); // this guild's prefix (set above)
   assert.equal(last()?.name, 'here');
+});
+
+test('the context: who and where, the alias as typed, and the guild looked up once for the check and the command', async () => {
+  guildLookups = 0;
+  await send('??insp', { guildId: GUILD, author: 'u3' }); // this guild's prefix (set above)
+  assert.deepEqual(inspected, {
+    user: 'u3',
+    guildId: GUILD,
+    isDM: false,
+    channelId: 'c1',
+    invokedAs: 'insp',
+    sameGuild: true,
+    member: 'u3',
+    attachments: 0,
+    aborted: false,
+    hasMessage: true,
+  });
+  assert.equal(guildLookups, 1, 'checkAccess and the command share one lookup');
+
+  await send('!inspect');
+  assert.equal(inspected!.isDM, true);
+  assert.equal(inspected!.member, null);
 });

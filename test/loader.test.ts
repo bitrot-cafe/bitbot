@@ -12,6 +12,7 @@ const { loadLate, startPlugins, stopPlugins, timeouts } = await import('../src/l
 const { parseMeta } = await import('../src/plugin-meta.js');
 const { pluginFromStack } = await import('../src/guard.js');
 const { scopes } = await import('../src/settings.js');
+const { setDebug } = await import('../src/logger.js');
 const { disabledPlugins, plugins, resolveCommand } = await import('../src/registry.js');
 
 const client = {} as Client;
@@ -19,7 +20,7 @@ const client = {} as Client;
 async function plugin(name: string, command: string, source?: string, bitbot: object = {}) {
   const dir = join(root, 'local', name);
   await mkdir(dir, { recursive: true });
-  const pkg = JSON.stringify({ bitbot: { api: '0.4', id: name, ...bitbot } });
+  const pkg = JSON.stringify({ bitbot: { api: '0.4', fluxer: '3', id: name, ...bitbot } });
   await writeFile(join(dir, 'package.json'), pkg);
   await writeFile(
     join(dir, 'index.ts'),
@@ -102,9 +103,15 @@ test('timeouts: a slow load is refused (until restart), a slow setup is not wait
   console.error = (...args: unknown[]) => void errors.push(args.map(String).join(' '));
   const lateFail = (what: string) => `new Promise((_, reject) => setTimeout(() => reject(new Error('${what} failed late')), 200))`;
   try {
-    const slow = await plugin('slowload', 'slowload', `export default () => ${lateFail('factory')};\n`);
+    const slow = await plugin(
+      'slowload',
+      'slowload',
+      `export default (bot: any) => { (globalThis as any).slowSignal = bot.signal; return ${lateFail('factory')}; };\n`,
+    );
     const failed = await loadLate(slow, client);
     assert.match(failed?.reason ?? '', /took too long to load/);
+    // Its code may still be running: bot.signal tells it to stop.
+    assert.equal((globalThis as any).slowSignal.aborted, true);
     assert.equal(disabledPlugins.find((d) => d.path === 'local/slowload')?.reason, failed?.reason);
     assert.ok(!plugins.some((p) => p.path === 'local/slowload'));
     // Enabling it again would run its factory a second time: refused until a restart.
@@ -134,7 +141,7 @@ test('timeouts: a slow load is refused (until restart), a slow setup is not wait
 test('a symlinked plugin folder is matched by its real path too', async () => {
   const real = join(root, 'elsewhere', 'linked');
   await mkdir(real, { recursive: true });
-  const pkg = JSON.stringify({ bitbot: { api: '0.4', id: 'linked' } });
+  const pkg = JSON.stringify({ bitbot: { api: '0.4', fluxer: '3', id: 'linked' } });
   await writeFile(join(real, 'package.json'), pkg);
   await writeFile(join(real, 'index.ts'), 'export default () => ({ commands: [] });\n');
   await symlink(real, join(root, 'local', 'linked'));
@@ -153,6 +160,65 @@ test('a symlinked plugin folder is matched by its real path too', async () => {
   assert.equal(pluginFromStack(frame), 'local/linked');
 });
 
+test('setup gets the client only (config, store and log are on bot)', async () => {
+  const p = await plugin(
+    'setupctx',
+    'setupctx',
+    `export default () => ({ commands: [], setup: (ctx: any) => { (globalThis as any).setupKeys = Object.keys(ctx); } });\n`,
+  );
+  assert.equal(await loadLate(p, client), null);
+  assert.deepEqual((globalThis as any).setupKeys, ['client']);
+});
+
+test('fluxer.js: a plugin outside its declared range is refused before its code runs; DEBUG loads it with a warning', async () => {
+  const src = (name: string) =>
+    `(globalThis as any).ran = [...((globalThis as any).ran ?? []), '${name}'];\nexport default () => ({ commands: [] });\n`;
+  const future = await plugin('future', 'future', src('future'), { fluxer: '99' });
+  const refused = await loadLate(future, client);
+  assert.match(refused?.reason ?? '', /built for fluxer\.js `99`, this bot has fluxer\.js \d/);
+  assert.match(refused?.reason ?? '', /set DEBUG=true to load it anyway/);
+  const undeclared = await plugin('nofluxer', 'nofluxer', src('nofluxer'), { fluxer: undefined });
+  assert.match((await loadLate(undeclared, client))?.reason ?? '', /doesn't declare the fluxer\.js versions/);
+  assert.equal((globalThis as any).ran, undefined, 'no code ran');
+
+  const original = console.warn;
+  const warnings: string[] = [];
+  console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(' '));
+  setDebug(true);
+  try {
+    const debugged = await plugin('future2', 'future2', src('future2'), { fluxer: '99' });
+    assert.equal(await loadLate(debugged, client), null);
+    assert.ok(
+      warnings.some((w) => w.includes('Loading anyway (DEBUG mode): built for fluxer.js `99`')),
+      warnings.join('\n'),
+    );
+  } finally {
+    setDebug(null);
+    console.warn = original;
+  }
+});
+
+test("a plugin that isn't loaded has its signal aborted (a clash, a throwing factory); loading again aborts the old one", async () => {
+  const grab = (key: string, body: string) => `export default (bot: any) => { (globalThis as any).${key} = bot.signal; ${body} };\n`;
+  const clash = await plugin(
+    'sigclash',
+    'x',
+    grab('clashSignal', `return { commands: [{ name: 'roll', description: 'x', run: async () => {} }] };`),
+  );
+  assert.ok((await loadLate(clash, client))?.refused);
+  assert.equal((globalThis as any).clashSignal.aborted, true);
+
+  const thrower = await plugin('sigthrow', 'x', grab('throwSignal', `throw new Error('nope');`));
+  assert.ok(await loadLate(thrower, client));
+  assert.equal((globalThis as any).throwSignal.aborted, true);
+
+  const { newPluginSignal } = await import('../src/guard.js');
+  const first = newPluginSignal('local/sigagain');
+  const second = newPluginSignal('local/sigagain');
+  assert.equal(first.aborted, true);
+  assert.equal(second.aborted, false);
+});
+
 test('stops run at once, each capped', async () => {
   const saved = { ...timeouts };
   timeouts.stop = 300;
@@ -163,7 +229,7 @@ test('stops run at once, each capped', async () => {
       const p = await plugin(
         `stopper${n}`,
         `stopper${n}`,
-        `export default () => ({ commands: [], stop: () => new Promise((r) => { if (${n} !== 3) setTimeout(r, 200); }) });\n`,
+        `export default (bot: any) => ({ commands: [], stop: () => { ((globalThis as any).abortedAtStop ??= []).push(bot.signal.aborted); return new Promise((r) => { if (${n} !== 3) setTimeout(r, 200); }); } });\n`,
       );
       assert.equal(await loadLate(p, client), null);
     }
@@ -171,6 +237,8 @@ test('stops run at once, each capped', async () => {
     await stopPlugins();
     const took = Date.now() - started;
     assert.ok(took < 600, `three stops (200 ms, 200 ms, hung) took ${took} ms`);
+    // bot.signal aborts before the stop hooks run.
+    assert.deepEqual((globalThis as any).abortedAtStop, [true, true, true]);
   } finally {
     Object.assign(timeouts, saved);
     console.error = original;

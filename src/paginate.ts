@@ -1,4 +1,5 @@
-import type { EmbedBuilder, Message } from '@fluxerjs/core';
+import type { EmbedBuilder } from '@fluxerjs/core';
+import type { Caller } from './context.js';
 import { onReactions, sameEmoji } from './reactions.js';
 
 /*
@@ -18,17 +19,17 @@ export function chunk<T>(items: T[], size: number): T[][] {
 }
 
 /**
- * Reply with `render(page)` and let the author page through `count` pages. `render` gets the page index
+ * Reply with `render(page)` and let whoever ran the command page through `count` pages. `render` gets the page index
  * and whether reactions work, for its footer hint. Starts at `start` (0-based, clamped).
  */
 export async function paginate(
-  message: Message,
+  caller: Pick<Caller, 'client' | 'reply' | 'user'>,
   count: number,
   render: (page: number, reactions: boolean) => EmbedBuilder,
   { start = 0, timeoutMs = 120_000 } = {},
 ) {
   let page = Math.min(Math.max(start, 0), count - 1);
-  const reply = await message.reply({ embeds: [render(page, count > 1)] });
+  const reply = await caller.reply({ embeds: [render(page, count > 1)] });
   if (count < 2) return reply;
   try {
     await reply.react(PREV);
@@ -40,10 +41,10 @@ export async function paginate(
   }
 
   const stop = onReactions(
-    message.client,
+    caller.client,
     reply.id,
     (userId, emoji) => {
-      if (userId !== message.author.id) return;
+      if (userId !== caller.user.id) return;
       const step = sameEmoji(emoji, NEXT) ? 1 : sameEmoji(emoji, PREV) ? -1 : 0;
       if (!step) return;
       page = (page + step + count) % count;

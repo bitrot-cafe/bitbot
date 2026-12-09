@@ -25,6 +25,35 @@ export const runAs = <T>(path: string, fn: () => T): T => context.run(path, fn);
 /** The plugin whose code (or something it started) is running now, if any. */
 export const currentPlugin = () => context.getStore();
 
+/*
+ * Cancellation. Each load of a plugin gets an AbortController (bot.signal, and ctx.signal for its commands),
+ * aborted when the plugin stops: at shutdown, before its stop hook, or when its load took too long (its code
+ * may still be running). Core commands get one aborted at shutdown.
+ */
+const controllers = new Map<string, AbortController>();
+const core = new AbortController();
+const aborted = (why: string) => new DOMException(why, 'AbortError');
+
+/** A fresh signal for a load of plugin `path`. An earlier load's signal is aborted: that load is over. */
+export function newPluginSignal(path: string): AbortSignal {
+  controllers.get(path)?.abort(aborted('the plugin is being loaded again'));
+  const controller = new AbortController();
+  controllers.set(path, controller);
+  return controller.signal;
+}
+
+/** Abort plugin `path`'s signal (no-op if it has none, or it's already aborted). */
+export const abortPlugin = (path: string, why: string) => controllers.get(path)?.abort(aborted(why));
+
+/** Abort every signal, plugins' and the core's: the bot is stopping. */
+export function abortAll(why: string) {
+  core.abort(aborted(why));
+  for (const controller of controllers.values()) controller.abort(aborted(why));
+}
+
+/** The signal for code running as plugin `path`, or the core's. */
+export const signalFor = (path: string | undefined) => (path && controllers.get(path)?.signal) || core.signal;
+
 /** Plugin folders, absolute: dir -> plugin path. Filled before a plugin's code is imported. */
 const folders = new Map<string, string>();
 export const registerPluginDir = (dir: string, path: string) => void folders.set(dir, path);

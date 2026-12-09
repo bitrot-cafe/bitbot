@@ -1,10 +1,10 @@
 import { EmbedBuilder } from '@fluxerjs/core';
-import { px, recorder, sourceLabel, who } from './admin-util.js';
-import { code } from './text.js';
+import { recorder, sourceLabel, who } from './admin-util.js';
+import { clip, code, plain } from './text.js';
 import { recentAudit } from './audit.js';
 import { createLogger } from './logger.js';
 import type { Command } from './plugin.js';
-import type { Module } from './registry.js';
+import { plugins, type Module } from './registry.js';
 import { hasRole } from './roles.js';
 import { definitionsOf, describeScope, missingRequired, resolve, scopes, setSetting, unsetSetting } from './settings.js';
 import { setStatusTemplate } from './status.js';
@@ -22,25 +22,33 @@ const status: Command = {
   name: 'status',
   description: 'Set the bot status (placeholders {prefix}, {guilds}), or reset it to the default. Stored in the database.',
   usage: '<text|reset>',
-  run: async (message, _args, rest, ctx) => {
+  run: async (ctx) => {
+    const rest = ctx.rest;
     if (!rest) return ctx.usage();
     const text = rest === 'reset' ? null : rest;
     try {
-      const shown = await setStatusTemplate(message.client, text, who(message));
-      log.notice(`Status ${text === null ? 'reset' : 'changed'} by ${who(message)}`, { status: shown });
-      await record(message, text === null ? 'setting.unset' : 'setting.set', 'core.status', text === null ? {} : { value: text });
-      return message.reply(`Status set to: ${code(shown)}${text === null ? ' (default)' : ''}`);
+      const shown = await setStatusTemplate(ctx.client, text, who(ctx));
+      log.notice(`Status ${text === null ? 'reset' : 'changed'} by ${who(ctx)}`, { status: shown });
+      await record(ctx, text === null ? 'setting.unset' : 'setting.set', 'core.status', text === null ? {} : { value: text });
+      return ctx.reply(`Status set to: ${code(shown)}${text === null ? ' (default)' : ''}`);
     } catch (error) {
-      return message.reply(`Couldn't change it: ${(error as Error).message}`);
+      return ctx.reply(`Couldn't change it: ${(error as Error).message}`);
     }
   },
 };
 
 /** Root-only settings (immunity: an admin can't change what's reserved for root). Throws a readable reason. */
-async function checkRootOnly(message: { author: Parameters<typeof hasRole>[0] }, scope: string, key: string) {
-  if (definitionsOf(scope)[key]?.rootOnly && !(await hasRole(message.author, 'root'))) {
+async function checkRootOnly(ctx: { user: Parameters<typeof hasRole>[0] }, scope: string, key: string) {
+  if (definitionsOf(scope)[key]?.rootOnly && !(await hasRole(ctx.user, 'root'))) {
     throw new Error(`${scope}.${key} can only be changed by bot root`);
   }
+}
+
+/** A scope's title: "<bot name>'s global settings" for core, else its plugin's (if loaded and not just its id). */
+function scopeTitle(scope: string, client: { user?: { username: string } | null }) {
+  if (scope === 'core') return `${client.user?.username ?? 'The bot'}'s global settings`;
+  const title = plugins.find((p) => p.meta.id === scope)?.meta.title;
+  return title && title !== scope ? title : undefined;
 }
 
 const config: Command = {
@@ -48,50 +56,91 @@ const config: Command = {
   description: 'Show settings: all scopes, or one scope (core, or a plugin by its id).',
   usage: '[scope]',
   botPermissions: ['EmbedLinks'],
-  run: async (message, [scope]) => {
+  run: async (ctx) => {
+    const [scope] = ctx.args;
     if (!scope) {
-      const lines = scopes().map((s) => {
+      const all = scopes();
+      const embed = new EmbedBuilder()
+        .setTitle(`Settings: ${all.length} scope${all.length === 1 ? '' : 's'}`)
+        .setFooter({ text: `${ctx.prefix}admin config <scope> for details` });
+      // One line per scope, a blank line apart (Fluxer packs fields, and dense lines, with no gap). Plugins
+      // without settings are listed together at the end.
+      const label = (s: string) => {
+        const title = scopeTitle(s, ctx.client);
+        return `**${s}**${title ? ` (${clip(title, 100)})` : ''}`;
+      };
+      const withSettings = all.filter((s) => describeScope(s).length);
+      const without = all.filter((s) => !describeScope(s).length);
+      const lines = withSettings.map((s) => {
+        const count = describeScope(s).length;
         const missing = missingRequired(s);
-        return `\`${s}\`${missing.length ? ` · ⚠️ missing: ${missing.join(', ')}` : ''}`;
+        return [
+          `${missing.length ? '⚠️ ' : ''}${label(s)}`,
+          `${count} setting${count === 1 ? '' : 's'}`,
+          missing.length ? `missing: ${missing.map((k) => `\`${k}\``).join(', ')}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
       });
-      return message.reply(`**Settings scopes**\n${lines.join('\n')}\n\nDetails: \`${px(message)}admin config <scope>\``);
+      if (without.length) lines.push(`**Plugins without settings**\n${without.map((s) => `- ${label(s)}`).join('\n')}`);
+      embed.setDescription(clip(lines.join('\n\n'), 4000));
+      return ctx.reply({ embeds: [embed] });
     }
-    if (!scopes().includes(scope)) return message.reply(`No settings scope ${code(scope)}. See \`${px(message)}admin config\`.`);
-    const embed = new EmbedBuilder().setTitle(`Settings: ${scope}`);
-    for (const s of describeScope(scope).slice(0, 25)) {
+    if (!scopes().includes(scope)) return ctx.reply(`No settings scope ${code(scope)}. See \`${ctx.prefix}admin config\`.`);
+    const settings = describeScope(scope);
+    const missing = settings.filter((s) => s.missing).length;
+    const title = scopeTitle(scope, ctx.client);
+    // "Breakbot's global settings (core)"; "Settings: Add Emote (addemote)" for a plugin.
+    const heading = title ? `${clip(title, 100)} (${scope})` : scope;
+    const embed = new EmbedBuilder().setTitle(scope === 'core' ? heading : `Settings: ${heading}`);
+    // One block per setting in the description, a blank line apart: Fluxer packs fields with no gap between them.
+    const blocks: string[] = [];
+    let length = 0;
+    for (const s of settings) {
       const value = s.display === undefined ? '—' : code(s.display, 200);
       const tags = [
         sourceLabel(s),
         s.def.secret ? 'secret' : '',
         s.def.restart ? 'restart to apply' : '',
         s.def.rootOnly ? 'root only' : '',
-        s.source === 'env' ? `\`${s.envName}\`` : '',
+        s.source === 'env' ? code(s.envName) : '',
       ]
         .filter(Boolean)
         .join(' · ');
-      embed.addFields({ name: `${s.missing ? '⚠️ ' : ''}${s.key}`, value: `${value} (${tags})\n${s.def.description}` });
+      const block = `${s.missing ? '⚠️ ' : ''}**${s.key}** · ${value} · ${tags}\n*${plain(s.def.description)}*`;
+      if (length + block.length > 3800) break;
+      blocks.push(block);
+      length += block.length + 2;
     }
-    embed.setFooter({ text: `${px(message)}admin config set ${scope} <key> <value> · ${px(message)}admin config unset ${scope} <key>` });
-    return message.reply({ embeds: [embed] });
+    const notes = [
+      missing ? `⚠️ ${missing} required setting${missing === 1 ? '' : 's'} not set` : '',
+      blocks.length < settings.length ? `Showing ${blocks.length} of ${settings.length}.` : '',
+      settings.length ? '' : 'This scope has no settings.',
+    ].filter(Boolean);
+    embed.setDescription([...notes, ...blocks].join('\n\n'));
+    embed.setFooter({ text: `${ctx.prefix}admin config set ${scope} <key> <value> · ${ctx.prefix}admin config unset ${scope} <key>` });
+    return ctx.reply({ embeds: [embed] });
   },
   subcommands: [
     {
       name: 'set',
       description: 'Store a setting (not secrets: those come from the environment or *_FILE).',
       usage: '<scope> <key> <value>',
-      run: async (message, [scope, key], rest, ctx) => {
+      run: async (ctx) => {
+        const [scope, key] = ctx.args;
+        const rest = ctx.rest;
         // Everything after scope and key, spacing kept. One pair of matching outer quotes is dropped, so
         // `set core status "{prefix}help | hi"` stores the text, not the quotes.
         const value = rest.replace(/^\S+\s+\S+\s*/, '').replace(/^(["'])([\s\S]*)\1$/, '$2');
         if (!scope || !key || !value) return ctx.usage();
         try {
-          await checkRootOnly(message, scope, key);
-          const stored = await setSetting(scope, key, value, who(message));
-          log.notice(`Setting ${scope}.${key} changed by ${who(message)}`, { value: String(stored) });
-          await record(message, 'setting.set', `${scope}.${key}`, { value: stored });
-          return message.reply(`Set **${scope}.${key}** to ${code(String(stored))}.`);
+          await checkRootOnly(ctx, scope, key);
+          const stored = await setSetting(scope, key, value, who(ctx));
+          log.notice(`Setting ${scope}.${key} changed by ${who(ctx)}`, { value: String(stored) });
+          await record(ctx, 'setting.set', `${scope}.${key}`, { value: stored });
+          return ctx.reply(`Set **${scope}.${key}** to ${code(String(stored))}.`);
         } catch (error) {
-          return message.reply(`Couldn't set it: ${(error as Error).message}`);
+          return ctx.reply(`Couldn't set it: ${(error as Error).message}`);
         }
       },
     },
@@ -99,18 +148,19 @@ const config: Command = {
       name: 'unset',
       description: 'Remove a stored setting (back to its default).',
       usage: '<scope> <key>',
-      run: async (message, [scope, key], _rest, ctx) => {
+      run: async (ctx) => {
+        const [scope, key] = ctx.args;
         if (!scope || !key) return ctx.usage();
         try {
-          await checkRootOnly(message, scope, key);
+          await checkRootOnly(ctx, scope, key);
           await unsetSetting(scope, key);
-          log.notice(`Setting ${scope}.${key} reset by ${who(message)}`);
-          await record(message, 'setting.unset', `${scope}.${key}`);
-          return message.reply(
+          log.notice(`Setting ${scope}.${key} reset by ${who(ctx)}`);
+          await record(ctx, 'setting.unset', `${scope}.${key}`);
+          return ctx.reply(
             `Removed **${scope}.${key}**; it's back to ${resolve(scope, key).source === 'env' ? 'the environment value' : 'its default'}.`,
           );
         } catch (error) {
-          return message.reply(`Couldn't unset it: ${(error as Error).message}`);
+          return ctx.reply(`Couldn't unset it: ${(error as Error).message}`);
         }
       },
     },
@@ -121,9 +171,10 @@ const auditCmd: Command = {
   name: 'audit',
   description: 'The most recent entries in the audit log (who changed what), newest first.',
   usage: '[count]',
-  run: async (message, [n]) => {
+  run: async (ctx) => {
+    const [n] = ctx.args;
     const rows = await recentAudit({ limit: Number(n) || 15 });
-    if (!rows.length) return message.reply('The audit log is empty.');
+    if (!rows.length) return ctx.reply('The audit log is empty.');
     const lines = rows.map((r) => {
       const when = `<t:${Math.floor(Date.parse(r.at) / 1000)}:R>`;
       const by = r.actor ? `${r.actor}` : 'the bot';
@@ -136,7 +187,7 @@ const auditCmd: Command = {
       if (text.length + line.length > 1900) break;
       text += `${line}\n`;
     }
-    return message.reply(text);
+    return ctx.reply(text);
   },
 };
 

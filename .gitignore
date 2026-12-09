@@ -6,8 +6,8 @@ dist/
 .env
 
 # Bot-managed: plugin repo clones, and your own plugins (see examples/ for the example plugin)
-plugins/
-public/
+/plugins/
+/public/
 
 # SQLite database (default DATABASE_URL)
 data/

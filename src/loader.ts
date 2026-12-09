@@ -2,8 +2,10 @@ import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Client } from '@fluxerjs/core';
+import { valid } from 'semver';
 import { botApiFor } from './api.js';
 import { audit } from './audit.js';
+import { build } from './build.js';
 import { coreSettings } from './core-settings.js';
 import { approve, autoApproveLocal, depsState, install, type DepsInfo } from './deps.js';
 import { createLogger, isDebug } from './logger.js';
@@ -22,11 +24,10 @@ import {
 } from './registry.js';
 import { enabledPaths, findPluginFolders, type PluginFolder } from './repos.js';
 import { BUILTIN_ROLES, unknownRoles } from './roles.js';
-import { configFor, defineSettings, forgetSettings } from './settings.js';
-import { createStore } from './store.js';
-import { checkApiVersion } from './version.js';
+import { defineSettings, forgetSettings } from './settings.js';
+import { checkApiVersion, checkFluxerRange } from './version.js';
 import { safeMode, safeModeReason } from './config.js';
-import { registerPluginDir, runAs, TimeoutError, withTimeout } from './guard.js';
+import { abortAll, abortPlugin, registerPluginDir, runAs, TimeoutError, withTimeout } from './guard.js';
 
 /*
  * Plugin loading: at startup (loadPlugins) and while the bot runs (loadLate). Imports nothing that imports
@@ -149,8 +150,12 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
   if (check.status === 'incompatible') {
     if (!isDebug()) return { reason: `${check.reason}. Update the plugin, or set DEBUG=true to load it anyway` };
     createLogger(path, 'plugin').warn(`Loading anyway (DEBUG mode): ${check.reason}`);
-  } else if (check.status === 'undeclared') {
-    createLogger(path, 'plugin').warn('Doesn\'t declare a bot API version ("bitbot": { "api": "x.y" } in its package.json)');
+  }
+  // fluxer.js is a second version, declared separately (version.ts); the same DEBUG escape applies.
+  const fluxer = checkFluxerRange(meta.fluxer);
+  if (fluxer.status === 'incompatible') {
+    if (!isDebug()) return { reason: `${fluxer.reason}. Update the plugin, or set DEBUG=true to load it anyway` };
+    createLogger(path, 'plugin').warn(`Loading anyway (DEBUG mode): ${fluxer.reason}`);
   }
   // Dependencies: never installed without root's approval of this exact lockfile (deps.ts).
   let deps = await depsState(folder);
@@ -202,6 +207,7 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
     const plugin = await withTimeout(run, timeouts.load, 'loading');
     const bad = badCommandNames(plugin.commands);
     if (bad.length) {
+      abortPlugin(path, "it wasn't loaded");
       forgetSettings(meta.id);
       return { reason: `command names and aliases must be one lower-case word, each used once: ${bad.join(', ')}` };
     }
@@ -209,6 +215,7 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
   } catch (error) {
     if (error instanceof TimeoutError) {
       timedOut.add(path);
+      abortPlugin(path, 'its load took too long');
       const plog = createLogger(path, 'plugin');
       plog.error(`Not loaded: ${error.message}. Its code may keep running until the bot restarts`);
       // The race already handled the promise: without this, a failure after the timeout leaves no trace.
@@ -216,6 +223,8 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
       // Its settings stay declared: its code may still be running, and reading them.
       return { reason: `took too long to load (over ${timeouts.load / 1000}s)` };
     }
+    // Its factory may have started something before failing.
+    abortPlugin(path, "it wasn't loaded");
     forgetSettings(meta.id);
     createLogger(path, 'plugin').error('Failed to load plugin', error);
     return { reason: `failed to load: ${error instanceof Error ? error.message : String(error)}` };
@@ -286,6 +295,12 @@ export async function loadPlugins() {
     startupWarnings.push(`SAFE MODE: no plugins are loaded (${safeModeReason}).`);
     return;
   }
+  // Every plugin's fluxer.js range is checked against this; if it can't be read, none load (version.ts).
+  if (valid(build.fluxer) === null) {
+    const why = `Couldn't read the installed fluxer.js version ("${build.fluxer}"): no plugin can be checked against it, so none load. Reinstall the bot's dependencies.`;
+    log.error(why);
+    startupWarnings.push(why);
+  }
   const folders = await findPluginFolders().catch((error) => {
     log.warn("Can't read the plugin folders; starting without plugins", { error: String(error) });
     return [];
@@ -332,6 +347,7 @@ export async function loadPlugins() {
   for (const c of candidates) {
     const clash = clashes.get(c.folder.path);
     if (clash) {
+      abortPlugin(c.folder.path, "it wasn't loaded");
       forgetSettings(c.meta.id);
       off(c.folder.path, `${clash}. Disable one of them, or set DEBUG=true to load the first`, c.meta.title);
     } else register(c);
@@ -385,6 +401,7 @@ async function doLoadLate(folder: PluginFolder, client: Client): Promise<LateFai
     ? undefined
     : findClashes([{ path: folder.path, commands: outcome.plugin.commands }], registeredPaths()).get(folder.path);
   if (clash) {
+    abortPlugin(folder.path, "it wasn't loaded");
     forgetSettings(outcome.plugin.meta.id);
     return failed({ reason: clash.replace('is a core command', 'already exists'), refused: true });
   }
@@ -413,7 +430,7 @@ async function runSetup(p: LoadedPlugin, client: Client) {
   if (!p.setup) return;
   const setup = p.setup;
   const plog = createLogger(p.path, 'plugin');
-  const run = runAs(p.path, async () => setup({ client, log: plog, config: configFor(p.meta.id), store: createStore(p.meta.id) }));
+  const run = runAs(p.path, async () => setup({ client }));
   try {
     await withTimeout(run, timeouts.load, 'setup');
   } catch (error) {
@@ -426,10 +443,12 @@ async function runSetup(p: LoadedPlugin, client: Client) {
 }
 
 /**
- * Run every plugin's stop hook (shutdown), all at once, each given timeouts.stop: one slow plugin
+ * Abort every signal (bot.signal, ctx.signal), then run every plugin's stop hook (shutdown), all at once, each given timeouts.stop: one slow plugin
  * can't use up the shutdown budget. Errors are logged and don't block the others.
  */
 export async function stopPlugins() {
+  // Signals first: long work ends early, and stop hooks find their plugin already told to wind down.
+  abortAll('the bot is shutting down');
   await Promise.all(
     plugins.map(async (p) => {
       const stop = p.stop;
