@@ -1,4 +1,15 @@
-import type { Client, Guild, GuildMember, Message, MessageAttachment, MessageSendOptions, PermissionString, User } from '@fluxerjs/core';
+import type {
+  Client,
+  Guild,
+  GuildChannel,
+  GuildMember,
+  Message,
+  MessageAttachment,
+  MessageSendOptions,
+  PermissionString,
+  Role,
+  User,
+} from '@fluxerjs/core';
 import type { AuditEntry } from './audit.js';
 import type { resolveLimit } from './instance.js';
 import type { createLogger, Logger } from './logger.js';
@@ -16,8 +27,14 @@ import type { Json, Store } from './store.js';
 export type Command = {
   name: string;
   description: string;
-  /** Arguments shown by !help, e.g. "<search> [source]". */
+  /** Arguments shown by !help, e.g. "<search> [source]". Generated from `options` when unset. */
   usage?: string;
+  /**
+   * Typed arguments, parsed and checked before `run` (see CommandOption): `ctx.options.<name>`. Wrong input
+   * gets a one-line reply with the usage line and isn't charged to the cooldown. Declare the command with
+   * `bot.command({...})` for typed `ctx.options`. A command with options can't have subcommands.
+   */
+  options?: readonly CommandOption[];
   /** Checked before run; also added to the bot's invite link. */
   botPermissions?: PermissionString[];
   /** The caller must have these (Fluxer permissions, in this channel). Implies guildOnly. */
@@ -66,6 +83,8 @@ export type CommandContext = {
   args: string[];
   /** The same text unsplit, spacing kept. */
   rest: string;
+  /** The command's typed `options`, parsed and checked (`{}` for a command without any). */
+  options: Record<string, unknown>;
   /** The prefix in this guild, for hints: `${ctx.prefix}mycommand`. */
   prefix: string;
   /** The command path as typed (lower case): an alias where one was used, e.g. "admin acc sync". */
@@ -113,6 +132,72 @@ export type CommandContext = {
    * some other way, so check it.
    */
   message: Message | null;
+};
+
+/**
+ * One typed argument. Given in declared order, or by name anywhere before a `rest` value: `--amount 5`.
+ * A named `bool` is a switch (`--dry` is true, and takes no value). Double quotes group words: `"two words"`.
+ * A `channel` can be any channel in the guild: check its type and the caller's permissions.
+ *
+ * | type      | accepts                                                    | gives        |
+ * | `string`  | a word or "quoted text"                                    | string       |
+ * | `int`     | a whole number                                             | number       |
+ * | `number`  | a number (`1.5`, `-3`)                                     | number       |
+ * | `bool`    | yes/no, on/off, true/false, 1/0                            | boolean      |
+ * | `user`    | a mention or ID                                            | User         |
+ * | `member`  | a mention or ID, in this guild (guild only)                | GuildMember  |
+ * | `channel` | `#channel`, an ID, or its exact name, in this guild (guild only) | GuildChannel |
+ * | `role`    | `@role`, an ID, or its name (any case), in this guild (guild only) | Role   |
+ */
+export type CommandOption = {
+  /** Lower case letters, digits, "-" and "_"; unique within the command. */
+  name: string;
+  type: OptionType;
+  /** Shown by `!help <command>`. */
+  description?: string;
+  /** Default true, unless `default` is set. Required options come before optional ones. */
+  required?: boolean;
+  /** The value when it's not given (string, int, number and bool only). */
+  default?: string | number | boolean;
+  /** The only values accepted (string: any case; the declared spelling is passed on). */
+  choices?: readonly (string | number)[];
+  /** int/number: the smallest and largest value; string: the shortest and longest. */
+  min?: number;
+  max?: number;
+  /** The last option, a string: the rest of the text, as typed (spacing and quotes kept; no `--x` in it). */
+  rest?: boolean;
+};
+
+export type OptionType = 'string' | 'int' | 'number' | 'bool' | 'user' | 'member' | 'channel' | 'role';
+
+/** What each option type gives. */
+export type OptionValues = {
+  string: string;
+  int: number;
+  number: number;
+  bool: boolean;
+  user: User;
+  member: GuildMember;
+  channel: GuildChannel;
+  role: Role;
+};
+
+type OptionValue<O extends CommandOption> = O extends { choices: readonly (infer C)[] } ? C : OptionValues[O['type']];
+type MaybeMissing<O extends CommandOption> = O extends { default: string | number | boolean }
+  ? false
+  : O extends { required: false }
+    ? true
+    : false;
+
+/** `ctx.options` for a list of options: optional ones without a default may be undefined. */
+export type OptionsOf<Os extends readonly CommandOption[]> = {
+  [O in Os[number] as O['name']]: MaybeMissing<O> extends true ? OptionValue<O> | undefined : OptionValue<O>;
+};
+
+/** A command declared through `bot.command`, so `ctx.options` is typed from its `options`. */
+export type TypedCommand<Os extends readonly CommandOption[]> = Omit<Command, 'run' | 'options' | 'subcommands'> & {
+  options: Os;
+  run: (ctx: CommandContext & { options: OptionsOf<Os> }) => Promise<unknown>;
 };
 
 export type CooldownLimit = { seconds: number; per: 'user' | 'guild' | 'bot' };
@@ -200,6 +285,11 @@ export type BotAPI = {
    * `bot.prefixFor(message.guildId)`. Guilds can each choose their prefix, so don't cache it.
    */
   prefixFor: (guildId?: string | null) => string;
+  /**
+   * Declare a command with typed options: returns it unchanged, but TypeScript then knows `ctx.options`
+   * from the declaration (`{ name: 'amount', type: 'int' }` → `ctx.options.amount: number`).
+   */
+  command: <const Os extends readonly CommandOption[]>(command: TypedCommand<Os>) => Command;
   /** Another logger labelled as a plugin, for a named part of one. Usually `log` is enough. */
   createLogger: (name: string) => ReturnType<typeof createLogger>;
   /** Whether a user holds a bot role (permissions.yaml). root holds every role. */

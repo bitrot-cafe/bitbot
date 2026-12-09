@@ -1,5 +1,6 @@
 import type { Guild, GuildMember, PermissionString } from '@fluxerjs/core';
 import type { Caller } from './context.js';
+import { needsGuild } from './options.js';
 import { type BotCommand, requiredRolesOf } from './registry.js';
 import { rolesOf } from './roles.js';
 
@@ -51,7 +52,7 @@ export const permissionLabel = (name: PermissionString) => LABELS[name] ?? name.
  * Who may run a command. Checks run in this order (see checkAccess):
  *   1. Bot roles   — the command's requiredRole (inherited from its group): root, admin, or a role a
  *                    plugin defines. From permissions.yaml (roles.ts); root holds every role.
- *   2. Guild scope — commands with `guildOnly` or `userPermissions` don't run in DMs.
+ *   2. Guild scope — commands with `guildOnly`, `userPermissions` or a member/channel/role option don't run in DMs.
  *   3. Guild perms — Fluxer's own permissions for the caller and the bot in that channel (roles +
  *                    channel overwrites; guild owner and Administrator pass everything). root skips the
  *                    caller's check (root can do anything); the bot's own permissions are always checked.
@@ -77,7 +78,8 @@ export async function checkAccess(caller: Caller, command: BotCommand): Promise<
   const root = held.has('root');
   const missingRole = root ? undefined : requiredRolesOf(command).find((r) => !held.has(r));
   if (missingRole) return `🔒 Only ${roleLabel(missingRole)} can use this.`;
-  if ((command.guildOnly || command.userPermissions?.length) && !caller.guildId) return '🔒 This only works in a server.';
+  if ((command.guildOnly || command.userPermissions?.length || needsGuild(command.options)) && !caller.guildId)
+    return '🔒 This only works in a server.';
   const missing = await findMissingPermissions(caller, root ? { ...command, userPermissions: [] } : command);
   return missingPermissionsReply(missing);
 }

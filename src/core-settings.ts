@@ -30,6 +30,15 @@ export const coreSettingProblems = defineSettings('core', {
     env: 'COMMAND_COOLDOWN',
     perGuild: true,
   },
+  punctuation: {
+    type: 'string',
+    description:
+      'Phone punctuation in commands (—dry for --dry, curly quotes): ask (offer the corrected command), fix (run it corrected) or refuse.',
+    default: 'ask',
+    env: false,
+    perGuild: true,
+    pattern: 'ask|fix|refuse',
+  },
   status: {
     type: 'string',
     description: 'Bot status text. Placeholders: {prefix}, {guilds}.',
@@ -68,6 +77,8 @@ export const coreSettings = {
   prefix: (guildId?: string | null) => getSetting<string>('core', 'prefix', guildId ?? '') ?? '!',
   /** Default cooldown (seconds) for commands that set none. */
   cooldown: (guildId?: string | null) => Math.max(0, getSetting<number>('core', 'cooldown', guildId ?? '') ?? 5),
+  /** What to do with phone punctuation in a command's options (options.ts). */
+  punctuation: (guildId?: string | null) => (getSetting<string>('core', 'punctuation', guildId ?? '') ?? 'ask') as 'ask' | 'fix' | 'refuse',
   status: () => getSetting<string>('core', 'status') ?? '',
   logChannel: () => getSetting<string>('core', 'log_channel') ?? '',
   debug: () => getSetting<boolean>('core', 'debug') ?? false,

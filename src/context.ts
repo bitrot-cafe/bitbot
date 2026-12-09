@@ -7,7 +7,8 @@ import type { CommandContext } from './plugin.js';
  */
 
 /** What the dispatcher works out for a run; the rest comes from the message. */
-export type RunParts = Pick<CommandContext, 'args' | 'rest' | 'prefix' | 'invokedAs' | 'signal' | 'usage' | 'refund'>;
+export type RunParts = Pick<CommandContext, 'args' | 'rest' | 'prefix' | 'invokedAs' | 'signal' | 'usage' | 'refund'> &
+  Partial<Pick<CommandContext, 'options'>>;
 
 /** Who's asking and where: what access checks, confirm prompts and paging need from a context. */
 export type Caller = Pick<CommandContext, 'user' | 'guildId' | 'channelId' | 'client' | 'guild' | 'member' | 'reply'>;
@@ -38,4 +39,4 @@ export function callerFrom(message: Message): Omit<CommandContext, keyof RunPart
 }
 
 /** A command's context for `message`. */
-export const createContext = (message: Message, parts: RunParts): CommandContext => ({ ...callerFrom(message), ...parts });
+export const createContext = (message: Message, parts: RunParts): CommandContext => ({ ...callerFrom(message), options: {}, ...parts });

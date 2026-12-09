@@ -1,14 +1,16 @@
 import { EmbedBuilder, parsePrefixCommand, type Message } from '@fluxerjs/core';
 import { coreSettings } from './core-settings.js';
 import { humanDuration, takeCooldown, type Reservation } from './cooldown.js';
+import { confirm } from './confirm.js';
 import { createContext } from './context.js';
 import { runAs, signalFor } from './guard.js';
 import { groupUsage, usageLine } from './help.js';
 import { createLogger, errorMessage, isDebug } from './logger.js';
 import { checkAccess, permissionErrorReply } from './permissions.js';
+import { applyFixes, parseOptions, resolveOptions } from './options.js';
 import { resolveCommand } from './registry.js';
 import { rolesOf } from './roles.js';
-import { clip } from './text.js';
+import { clip, code } from './text.js';
 
 /*
  * Commands: from a message to a reply. Every command takes this path: prefix (or mention), lookup,
@@ -34,6 +36,9 @@ function tellOnce(key: string, now = Date.now()) {
 }
 /** For tests. */
 export const resetRefusals = () => refused.clear();
+
+/** How long the "did you mean" question about phone punctuation waits (tests shorten it). */
+export const punctuationPrompt = { timeoutMs: 60_000 };
 
 /**
  * Handle a message: run the command it calls, if any. `me` is the bot's user ID (for a mention used as
@@ -95,6 +100,47 @@ export async function handleMessage(message: Message, me: string | undefined) {
         return;
       }
       reservation = cooldown;
+    }
+    // Typed options, read while the cooldown window is held: a user on cooldown was refused above, before
+    // any parsing, question or lookup, and one question per user and command can be open. Wrong input
+    // (one line and the usage line), ❌ and a timeout release the window: only a run is charged.
+    const readOptions = async (options: NonNullable<typeof command.options>) => {
+      const wrong = (error: string) => message.reply(`${error}\nUsage: \`${usageLine(command, prefix)}\``);
+      const parsed = parseOptions(options, rest);
+      if (!parsed.ok) {
+        await wrong(parsed.error);
+        return false;
+      }
+      if (parsed.fixes.length) {
+        // Phone punctuation (—dry, “quotes”): setting core.punctuation decides.
+        const mode = coreSettings.punctuation(message.guildId);
+        const corrected = `${prefix}${ctx.invokedAs} ${applyFixes(rest, parsed.fixes)}`;
+        if (mode === 'refuse') {
+          const hints = [
+            parsed.fixes.some((f) => f.kind === 'dash') ? 'two hyphens for an option (`--name`)' : '',
+            parsed.fixes.some((f) => f.kind === 'quote') ? 'straight quotes (`"`)' : '',
+          ].filter(Boolean);
+          await message.reply(`Use ${hints.join(' and ')}: ${code(corrected, 300)}`);
+          return false;
+        }
+        if (mode === 'ask' && !(await confirm(ctx, `Did you mean ${code(corrected, 300)}?`, punctuationPrompt)).ok) return false;
+      }
+      const resolved = await resolveOptions(options, parsed.raw, ctx);
+      if (!resolved.ok) {
+        await wrong(resolved.error);
+        return false;
+      }
+      ctx.options = resolved.values;
+      return true;
+    };
+    if (command.options?.length) {
+      let ready = false;
+      try {
+        ready = await readOptions(command.options);
+      } finally {
+        if (!ready) reservation.release();
+      }
+      if (!ready) return;
     }
     try {
       const run = command.run;

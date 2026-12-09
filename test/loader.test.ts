@@ -219,6 +219,17 @@ test("a plugin that isn't loaded has its signal aborted (a clash, a throwing fac
   assert.equal(second.aborted, false);
 });
 
+test('a plugin whose command options are declared wrong is refused, with the mistake', async () => {
+  const bad = await plugin(
+    'badopts',
+    'x',
+    `export default () => ({ commands: [{ name: 'badopts', description: 'x', options: [{ name: 'n', type: 'int', default: 'ten' }], run: async () => {} }] });\n`,
+  );
+  const refused = await loadLate(bad, client);
+  assert.match(refused?.reason ?? '', /options are declared wrong: "badopts": option "n": "default" must be a int/);
+  assert.ok(!plugins.some((p) => p.path === 'local/badopts'));
+});
+
 test('stops run at once, each capped', async () => {
   const saved = { ...timeouts };
   timeouts.stop = 300;

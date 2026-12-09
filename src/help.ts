@@ -3,6 +3,7 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { appRoot } from './config.js';
 import { coreSettings } from './core-settings.js';
 import { createLogger } from './logger.js';
+import { optionsUsage } from './options.js';
 import { permissionLabel } from './permissions.js';
 import { type BotCommand, commands, leaves, modules, plugins, requiredRolesOf } from './registry.js';
 
@@ -48,7 +49,10 @@ export const groupUsage = (group: BotCommand, prefix: string) =>
     .join('\n');
 
 /** "!name <usage>". Pass the prefix of the guild it's shown in; default: the bot-wide prefix. */
-export const usageLine = (c: BotCommand, prefix = coreSettings.prefix()) => `${prefix}${c.name}${c.usage ? ` ${c.usage}` : ''}`;
+export const usageLine = (c: BotCommand, prefix = coreSettings.prefix()) => {
+  const usage = c.usage ?? (c.options?.length ? optionsUsage(c.options) : '');
+  return `${prefix}${c.name}${usage ? ` ${usage}` : ''}`;
+};
 
 /** The other ways to type a (resolved) command: a subcommand's alias replaces only its own word ("!admin acc"). */
 export function aliasesOf(c: BotCommand, prefix = coreSettings.prefix()) {

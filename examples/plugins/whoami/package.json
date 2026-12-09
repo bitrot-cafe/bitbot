@@ -1,6 +1,6 @@
 {
   "name": "bitbot-plugin-whoami",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Shows a user (default: the caller) their identity, bot roles, staff status, and server roles and permissions.",

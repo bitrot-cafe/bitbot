@@ -253,8 +253,9 @@ export default plugin;
   (immunity: check it before acting on a user), `hasStaffFlag`, `permissionLabel`, `permissionsIn` and
   `resolveLimit` (an instance limit for a guild, from `client.fetchInstance()`). The full list is the `BotAPI` type in `src/plugin.ts`. Settings are readable in the factory too.
 - **`ctx`** (what `run` gets, the `CommandContext` type in `src/plugin.ts`):
-  - what was typed: `args` (the words after the command), `rest` (the same text, spacing kept), `prefix`
-    (this guild's), `invokedAs` (the command path as typed, aliases included);
+  - what was typed: `options` (the typed options, below), `args` (the words after the command), `rest` (the
+    same text, spacing kept), `prefix` (this guild's), `invokedAs` (the command path as typed, aliases
+    included);
   - who and where: `user`, `guildId` (null in DMs), `isDM`, `channelId`, `client`, `guild()` and
     `member()` (looked up once per run, shared with the bot's own access check), `attachments`;
   - answering: `reply(...)` (returns the message sent, to edit it or add reactions), `dm(...)`,
@@ -265,6 +266,38 @@ export default plugin;
     either and without throwing;
   - `signal` (aborted when the bot stops; it outlives the command, so remove a listener you add to it when
     your work ends) and `message` (the invoking message, for anything else; it can be null, so check it).
+- **Typed options:** declare `options` on a command and the bot parses and checks the input before `run`,
+  so the command gets values, not words. Declare it with `bot.command({...})` and TypeScript knows the
+  types of `ctx.options`:
+  ```ts
+  const give = bot.command({
+    name: 'give',
+    description: 'Give someone points.',
+    options: [
+      { name: 'user', type: 'member', description: 'Who gets them' },
+      { name: 'amount', type: 'int', min: 1, max: 1000, default: 10 },
+      { name: 'reason', type: 'string', rest: true, required: false },
+    ],
+    run: async (ctx) => ctx.reply(`${ctx.options.amount} to ${ctx.options.user.displayName}`), // amount: number
+  });
+  ```
+  - Types: `string` (a word or `"quoted text"`), `int`, `number`, `bool` (yes/no, on/off, true/false),
+    `user` (mention or ID), `member`, `channel` and `role` (in this guild: mention, ID or name; a command with
+    one is guild-only). A `channel` can be any channel in the guild (a category, a voice channel, one the
+    caller can't see): check its type and the caller's permissions (`bot.permissionsIn`) before using it.
+  - Modifiers: `required` (default true, unless there's a `default`), `default`, `choices`, `min`/`max`
+    (a number's value, a string's length), `rest` (the last string option: the rest of the text as typed),
+    `description` (shown by `!help <command>`).
+  - Users give them in order, or by name anywhere before a `rest` value: `!give @bob --reason thanks`
+    (amount: its default). A named `bool` is a switch: `--dry` is true and never takes a value (false is
+    given by position, `no`). A `rest` value that itself starts with `--word` has to be named
+    (`--reason --help me`), or it's read as an option. Phone punctuation (`—dry`, curly quotes)
+    is caught and, by setting `core.punctuation`, offered corrected (`ask`, the default), corrected (`fix`)
+    or refused (`refuse`).
+  - Wrong input gets one line and the usage line, from the bot, and isn't charged to the cooldown. The
+    usage line is generated from the options unless you set `usage`. A mistake in the declaration (a
+    required option after an optional one, a `default` of the wrong type, ...) keeps the plugin from
+    loading, with the reason. A command with options can't have subcommands.
 - **`setup`** gets `{ client }`. Whatever it starts (timers, listeners on anything but the client,
   connections) must end when `bot.signal` aborts, or in `stop`.
 - **Don't import runtime values from `@fluxerjs/core` or the bot.** Use `bot.fluxer.*` and `bot.*`.
@@ -289,7 +322,8 @@ anything can change in any minor release**: plugins are best effort and may need
 the plugin format (metadata moved into package.json), so 0.3 plugins don't load until updated. 0.5
 replaced `bot.limits` with `bot.resolveLimit`, and took the bot-set `origin` and `requiredRoles` off
 `Command`. 0.6 gave commands a context (`run(ctx)` instead of `run(message, args, rest, ctx)`), reduced
-`setup`'s argument to `{ client }`, added `bot.signal`, and made the `fluxer` range required.
+`setup`'s argument to `{ client }`, added `bot.signal`, and made the `fluxer` range required; 0.6.1 added
+typed options (`options`, `ctx.options`, `bot.command`).
 
 **fluxer.js is a second version, declared separately.** The bot's version covers what the bot owns: the
 context's fields and functions, `bot.*`, the package.json fields, settings and storage. The objects plugins

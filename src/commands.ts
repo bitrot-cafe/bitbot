@@ -5,7 +5,8 @@ import { adminGroup, adminModule } from './admin.js';
 import { rootGroup, rootModule } from './root.js';
 import { coreSettings } from './core-settings.js';
 import { aliasesOf, sections, usageLine, whoCanUse } from './help.js';
-import { code } from './text.js';
+import { describeOptions } from './options.js';
+import { clip, code } from './text.js';
 import { checkAccess } from './permissions.js';
 import type { Command } from './plugin.js';
 import { type BotCommand, commands, modules, mounts, plugins, resolveCommand } from './registry.js';
@@ -69,6 +70,9 @@ const help: Command = {
             .join(', '),
           inline: true,
         });
+      }
+      if (command.options?.length) {
+        embed.addFields({ name: 'Options', value: clip(describeOptions(command.options).join('\n'), 1024) });
       }
       if (related.length) {
         embed.addFields({ name: `Also in ${from!.title}`, value: related.map((c) => `\`${line(c)}\``).join('\n') });

@@ -9,6 +9,7 @@ import { build } from './build.js';
 import { coreSettings } from './core-settings.js';
 import { approve, autoApproveLocal, depsState, install, type DepsInfo } from './deps.js';
 import { createLogger, isDebug } from './logger.js';
+import { badOptions } from './options.js';
 import type { Command, Plugin, PluginFactory } from './plugin.js';
 import type { PluginMeta } from './plugin-meta.js';
 import {
@@ -206,10 +207,15 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
     // can't be cancelled; its late result is dropped here, and its code runs until the next restart.
     const plugin = await withTimeout(run, timeouts.load, 'loading');
     const bad = badCommandNames(plugin.commands);
-    if (bad.length) {
+    const badOpts = bad.length ? [] : badOptions(plugin.commands);
+    if (bad.length || badOpts.length) {
       abortPlugin(path, "it wasn't loaded");
       forgetSettings(meta.id);
-      return { reason: `command names and aliases must be one lower-case word, each used once: ${bad.join(', ')}` };
+      return {
+        reason: bad.length
+          ? `command names and aliases must be one lower-case word, each used once: ${bad.join(', ')}`
+          : `its command options are declared wrong: ${badOpts.join('; ')}`,
+      };
     }
     return { plugin: { ...plugin, folder, meta } };
   } catch (error) {
@@ -238,7 +244,12 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
  */
 function adopt(command: Command, path: string): BotCommand {
   const { origin: _o, requiredRoles: _r, ...own } = command as BotCommand;
-  return { ...own, origin: path, ...(command.subcommands ? { subcommands: command.subcommands.map((c) => adopt(c, path)) } : {}) };
+  return {
+    ...own,
+    origin: path,
+    ...(command.options ? { options: command.options.map((o) => ({ ...o, ...(o.choices ? { choices: [...o.choices] } : {}) })) } : {}),
+    ...(command.subcommands ? { subcommands: command.subcommands.map((c) => adopt(c, path)) } : {}),
+  };
 }
 
 function register({ folder, meta, ...prepared }: Prepared) {

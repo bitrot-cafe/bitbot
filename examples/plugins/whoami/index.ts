@@ -1,7 +1,7 @@
 // !whoami [@user] — what the bot knows about you (or someone else): identity, bot roles,
 // and (in a guild) member info.
-import type { PermissionString, User } from '@fluxerjs/core';
-import type { Command, PluginFactory } from 'bitbot';
+import type { PermissionString } from '@fluxerjs/core';
+import type { PluginFactory } from 'bitbot';
 
 // Permissions worth calling out; the full list is long and mostly noise.
 const NOTABLE: PermissionString[] = [
@@ -23,25 +23,17 @@ const when = (date: Date) => `<t:${Math.floor(date.getTime() / 1000)}:D>`;
 
 const plugin: PluginFactory = (bot) => {
   const { hasStaffFlag, rolesOf, permissionLabel, permissionsIn } = bot;
-  const { EmbedBuilder, parseUserMention } = bot.fluxer;
+  const { EmbedBuilder } = bot.fluxer;
 
-  const whoami: Command = {
+  // bot.command: `ctx.options` is typed from `options` (here `user: User | undefined`). The bot parses and
+  // looks it up first (a mention or an ID), and answers a wrong one itself, with the usage line.
+  const whoami = bot.command({
     name: 'whoami',
     description: 'Show what the bot knows about you (or another user), including access level.',
-    usage: '[@user]',
+    options: [{ name: 'user', type: 'user', required: false, description: 'Someone else (a mention or ID)' }],
     botPermissions: ['EmbedLinks'],
     run: async (ctx) => {
-      const [target] = ctx.args;
-      // Accept a mention or a raw user ID; default to the caller.
-      const targetId = target ? (parseUserMention(target) ?? (/^\d+$/.test(target) ? target : null)) : ctx.user.id;
-      if (!targetId) return ctx.usage();
-      let user: User;
-      try {
-        // Fetch so flags are always present (gateway users can be partial).
-        user = await ctx.client.users.fetch(targetId);
-      } catch {
-        return ctx.reply(`Couldn't find user \`${target}\`.`);
-      }
+      const user = ctx.options.user ?? ctx.user;
       const staff = await hasStaffFlag(user);
 
       const embed = new EmbedBuilder()
@@ -75,7 +67,7 @@ const plugin: PluginFactory = (bot) => {
 
       return ctx.reply({ embeds: [embed] });
     },
-  };
+  });
 
   return { commands: [whoami] };
 };

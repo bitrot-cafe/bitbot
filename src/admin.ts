@@ -125,14 +125,22 @@ const config: Command = {
     {
       name: 'set',
       description: 'Store a setting (not secrets: those come from the environment or *_FILE).',
-      usage: '<scope> <key> <value>',
+      options: [
+        { name: 'scope', type: 'string', description: 'core, or a plugin by its id' },
+        { name: 'key', type: 'string', description: 'The setting' },
+        {
+          name: 'value',
+          type: 'string',
+          rest: true,
+          description: 'Its new value (quotes around it are dropped; --value for one starting with --)',
+        },
+      ],
       run: async (ctx) => {
-        const [scope, key] = ctx.args;
-        const rest = ctx.rest;
-        // Everything after scope and key, spacing kept. One pair of matching outer quotes is dropped, so
+        const { scope, key } = ctx.options as { scope: string; key: string };
+        // The rest of the text, spacing kept. One pair of matching outer quotes is dropped, so
         // `set core status "{prefix}help | hi"` stores the text, not the quotes.
-        const value = rest.replace(/^\S+\s+\S+\s*/, '').replace(/^(["'])([\s\S]*)\1$/, '$2');
-        if (!scope || !key || !value) return ctx.usage();
+        const value = (ctx.options.value as string).replace(/^(["'])([\s\S]*)\1$/, '$2');
+        if (!value) return ctx.usage();
         try {
           await checkRootOnly(ctx, scope, key);
           const stored = await setSetting(scope, key, value, who(ctx));

@@ -7,7 +7,7 @@ import { canActOn, hasRole, hasStaffFlag, rolesOf } from './roles.js';
 import { audit } from './audit.js';
 import { newPluginSignal } from './guard.js';
 import { botInviteUrl } from './invite.js';
-import type { BotAPI } from './plugin.js';
+import type { BotAPI, Command } from './plugin.js';
 import { configFor } from './settings.js';
 import { createStore } from './store.js';
 import { API_VERSION } from './version.js';
@@ -30,6 +30,7 @@ export function botApiFor(path: string, id: string): BotAPI {
     audit: (entry) => audit(scope, entry),
     fluxer,
     prefixFor: (guildId) => coreSettings.prefix(guildId),
+    command: (command) => command as unknown as Command,
     createLogger: (name) => createLogger(name, 'plugin'),
     hasRole,
     rolesOf: async (user) => [...(await rolesOf(user))].sort(),

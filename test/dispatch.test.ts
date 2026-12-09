@@ -3,13 +3,13 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
-import type { Message } from '@fluxerjs/core';
+import { Events, type Message } from '@fluxerjs/core';
 import type { Command, CommandContext } from '../src/plugin.js';
 
 // See repos.test.ts: PLUGINS_DIR first, then dynamic imports.
 process.env.PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-dispatch-'));
 const { migrate, openDb, setDb } = await import('../src/db/index.js');
-const { handleMessage, resetRefusals } = await import('../src/dispatch.js');
+const { handleMessage, punctuationPrompt, resetRefusals } = await import('../src/dispatch.js');
 const { commands } = await import('../src/registry.js');
 const { resetCooldowns } = await import('../src/cooldown.js');
 const { setApplicationOwner } = await import('../src/roles.js');
@@ -86,23 +86,66 @@ const inspect: Command = {
     };
   },
 };
-for (const c of [echo, group, limited, adminOnly, serverOnly, inspect]) commands.set(c.name, c);
+let given: Record<string, unknown> | null = null;
+/** Read through a function: asserts would narrow the variable. */
+const gotten = () => given;
+let gives = 0;
+const giveCmd: Command = {
+  name: 'give',
+  description: '',
+  cooldown: 10,
+  options: [
+    { name: 'user', type: 'user' },
+    { name: 'amount', type: 'int', min: 1, max: 1000, default: 10 },
+    { name: 'dry', type: 'bool', default: false },
+    { name: 'reason', type: 'string', rest: true, required: false },
+  ],
+  run: async (ctx) => {
+    gives++;
+    given = { ...ctx.options, user: (ctx.options.user as { id: string }).id };
+  },
+};
+const roleCmd: Command = { name: 'grant', description: '', cooldown: 0, options: [{ name: 'role', type: 'role' }], run: record('grant') };
+for (const c of [echo, group, limited, adminOnly, serverOnly, inspect, giveCmd, roleCmd]) commands.set(c.name, c);
 
 let guildLookups = 0;
-/** A message from `author`, in a guild or a DM; its replies are collected. */
+/**
+ * The answer the next reaction prompt gets (✅, ❌, or null: none, so it times out). The fake client
+ * presses it as soon as the prompt listens.
+ */
+let promptAnswer: string | null = null;
+const client = {
+  user: { id: BOT },
+  users: { resolve: async (id: string) => (id.startsWith('9') ? Promise.reject(new Error('Unknown User')) : { id }) },
+  on(event: string, listener: (p: unknown) => void) {
+    if (event === Events.MessageReactionAdd && promptAnswer)
+      setImmediate(() => listener({ messageId: 'prompt', userId: 'u1', emoji: { name: promptAnswer } }));
+  },
+  off() {},
+};
+/** A message from `author`, in a guild or a DM; its replies are collected (each can be a prompt). */
 function message(content: string, { guildId = null as string | null, author = 'u1' } = {}) {
   const replies: unknown[] = [];
   const m = {
     content,
     guildId,
     channelId: 'c1',
+    client,
     author: { id: author, bot: false },
     attachments: new Map(),
-    reply: async (r: unknown) => void replies.push(r),
+    reply: async (r: unknown) => {
+      replies.push(r);
+      return { id: 'prompt', react: async () => {}, edit: async () => {}, removeAllReactions: async () => {} };
+    },
     // No permissions declared by these commands, so the guild is all checkAccess needs.
     resolveGuild: async () => {
       guildLookups++;
-      return { channels: new Map(), members: { resolve: async (id: string) => ({ id, member: true }) } };
+      return {
+        channels: new Map(),
+        roles: new Map([['400', { id: '400', name: 'Mods' }]]),
+        fetchRoles: async () => [],
+        members: { resolve: async (id: string) => ({ id, member: true }) },
+      };
     },
   };
   return { m: m as unknown as Message, replies };
@@ -197,4 +240,78 @@ test('the context: who and where, the alias as typed, and the guild looked up on
   await send('!inspect');
   assert.equal(inspected!.isDM, true);
   assert.equal(inspected!.member, null);
+});
+
+const BOB = '111111111111111111';
+const GHOST = '999999999999999999';
+
+test('typed options: parsed into ctx.options; wrong input gets one line and the usage, and no cooldown charge', async () => {
+  await setSetting('core', 'punctuation', 'ask', 't');
+  gives = 0;
+  const wrong = await send(`!give <@${BOB}> 5000`);
+  assert.equal(wrong.length, 1);
+  assert.equal(wrong[0], '`amount` must be 1 to 1000\nUsage: `!give <user> [amount] [dry] [reason...]`');
+  assert.match(String((await send(`!give ${GHOST}`))[0]), /couldn't find a user `999999999999999999`/, 'a failed lookup');
+  assert.match(String((await send('!give'))[0]), /`user` is missing/);
+  assert.equal(gives, 0);
+
+  // Nothing was charged: this one runs.
+  await send(`!give <@${BOB}> --reason thanks  for "all" --dry`);
+  assert.deepEqual(given, { user: BOB, amount: 10, dry: false, reason: 'thanks  for "all" --dry' });
+  assert.equal(gives, 1);
+  assert.match(String((await send(`!give ${BOB}`))[0]), /can be used again/, 'a run is charged');
+  // On cooldown (already told once): refused before any parsing, question or lookup, so no reply at all.
+  assert.equal((await send(`!give ${BOB} 5000`)).length, 0, 'no parse error');
+  assert.equal((await send(`!give ${BOB} “7”`)).length, 0, 'no question');
+  assert.equal((await send(`!give ${GHOST}`)).length, 0, 'no lookup');
+});
+
+test('member/channel/role options make a command guild-only; a role by name', async () => {
+  assert.match(String((await send('!grant mods'))[0]), /only works in a server/);
+  await send('??grant mods', { guildId: GUILD }); // this guild's prefix (set above)
+  assert.equal(last()?.name, 'grant');
+});
+
+test('phone punctuation: ask (yes, no, timeout), fix, refuse; the cooldown is charged once', async () => {
+  const typed = `!give ${BOB} “7” —dry`;
+  punctuationPrompt.timeoutMs = 50;
+  try {
+    await setSetting('core', 'punctuation', 'ask', 't');
+    // ❌ and the timeout release the window: no cooldown reset between these, and the ✅ still runs.
+    resetCooldowns();
+    for (const answer of ['❌', null]) {
+      gives = 0;
+      promptAnswer = answer;
+      const replies = await send(typed);
+      assert.match(String(replies[0]), /Did you mean `!give 111111111111111111 "7" --dry`\?/);
+      assert.equal(gives, 0, `declined: ${answer}`);
+    }
+    promptAnswer = '✅';
+    await send(typed);
+    assert.equal(gives, 1);
+    assert.deepEqual(given, { user: BOB, amount: 7, dry: true, reason: undefined });
+    promptAnswer = null;
+    assert.match(String((await send(`!give ${BOB}`))[0]), /can be used again/, 'charged once, when it ran');
+
+    // Curly quotes before the rest value are fixed; the rest value itself is kept as typed.
+    resetCooldowns();
+    await setSetting('core', 'punctuation', 'fix', 't');
+    gives = 0;
+    assert.deepEqual(await send(`!give ${BOB} “5” no hello —dry`), []);
+    assert.deepEqual(given, { user: BOB, amount: 5, dry: false, reason: 'hello —dry' }, 'the silent case: text in a rest value');
+    resetCooldowns();
+    await send(`!give ${BOB} —dry`);
+    assert.equal(gotten()!.dry, true);
+
+    resetCooldowns();
+    await setSetting('core', 'punctuation', 'refuse', 't');
+    gives = 0;
+    const refused = await send(typed);
+    assert.match(String(refused[0]), /two hyphens.*straight quotes.*`!give 111111111111111111 "7" --dry`/);
+    assert.equal(gives, 0);
+  } finally {
+    promptAnswer = null;
+    punctuationPrompt.timeoutMs = 60_000;
+    await setSetting('core', 'punctuation', 'ask', 't');
+  }
 });
