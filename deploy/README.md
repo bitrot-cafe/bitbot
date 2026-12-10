@@ -14,7 +14,7 @@ sudo cp <this repo>/deploy/env.example .env && sudo chown root:docker .env && su
 pw=$(openssl rand -hex 24)
 printf '%s' "$pw"                                        | sudo tee secrets/postgres_password >/dev/null
 printf 'postgres://bitbot:%s@db:5432/bitbot' "$pw"       | sudo tee secrets/database_url     >/dev/null
-printf '%s' '<the bot token>'                            | sudo tee secrets/fluxer_bot_token >/dev/null
+printf '%s' '<the bot token>'                            | sudo tee secrets/bot_token >/dev/null
 sudo chown root:docker secrets/* && sudo chmod 640 secrets/*  # readable by the containers, not by everyone
 
 sudo chown -R 1000:1000 plugins public                   # the bot runs as uid 1000 (node)
@@ -28,7 +28,7 @@ The bot reads it at startup, so restart after editing it. Then, as bot root in c
 
 ```
 !root plugins list                                                # ping is enabled on a new bot
-!root plugins add https://github.com/bitrot-cafe/bitbot-plugins   # makes its plugins available
+!root plugins add https://github.com/bitrot-cafe/bitbot-plugins   # makes its plugins available (as gh-bitrotcafe-bitbotplugins/...)
 !root plugins enable whoami                                       # opt in, one plugin at a time
 !admin config                                   # every settings scope; ⚠️ marks missing required ones
 !admin config set core log_channel <channel id>
@@ -42,8 +42,8 @@ folder. Put your own plugins in `plugins/local/<plugin>` and enable them as `loc
 
 **A plugin breaks the bot?** A plugin that crashes it 3 times within 10 minutes is disabled automatically,
 and repeated crashes that can't be traced to a plugin start it in safe mode once (see the log channel). If
-neither catches it: add `SAFE_MODE=true` to `.env`, `docker compose up -d` (the bot starts with no
-plugins), `!root plugins disable <plugin>`, then remove `SAFE_MODE` and `up -d` again.
+neither catches it: add `BITBOT_SAFE_MODE=true` to `.env`, `docker compose up -d` (the bot starts with no
+plugins), `!root plugins disable <plugin>`, then remove `BITBOT_SAFE_MODE` and `up -d` again.
 
 ### Plugin secrets
 
@@ -63,7 +63,7 @@ For a small community, skip Postgres. In `compose.yaml`:
 - delete the `db` service, `depends_on`, and the `database_url` / `postgres_password` secrets;
 - mount `./data:/app/data` (`sudo mkdir data && sudo chown 1000:1000 data`).
 
-The bot then keeps everything in `data/bitbot.db` (the default `DATABASE_URL`). Back it up by copying
+The bot then keeps everything in `data/bitbot.db` (the default `BITBOT_DATABASE_URL`). Back it up by copying
 that file while the bot is stopped.
 
 ## External Postgres

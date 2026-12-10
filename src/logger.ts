@@ -6,15 +6,15 @@ import { clip } from './text.js';
 
 /*
  * Logging. Every line goes to the console; notices, warnings and errors also go to the log channel when
- * one is set (setting core.log_channel, or LOG_CHANNEL_ID).
+ * one is set (setting core.log_channel, or BITBOT_LOG_CHANNEL).
  * Use notice for normal events an operator should see (e.g. an account was disabled), not for problems.
- * Debug mode (DEBUG=true, or !root debug on) shows debug lines and puts error details in user replies.
+ * Debug mode (BITBOT_DEBUG=true, or !root debug on) shows debug lines and puts error details in user replies.
  */
 
 type Level = 'debug' | 'info' | 'notice' | 'warn' | 'error';
 type Fields = Record<string, unknown>;
 
-/** Runtime override from !root debug when the debug setting can't be stored (DEBUG is set in env). */
+/** Runtime override from !root debug when the debug setting can't be stored (BITBOT_DEBUG is set in env). */
 let debugOverride: boolean | null = null;
 let client: Client | null = null;
 const logChannelId = () => coreSettings.logChannel();
@@ -56,7 +56,7 @@ export async function checkLogChannel(c: Client) {
 /** Short message for an unknown thrown value. */
 export const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/** Who wrote a log line: a part of the core ("core", "repos", ...) or a plugin (its path, "bitbot-plugins/whoami"). */
+/** Who wrote a log line: a part of the core ("core", "repos", ...) or a plugin (its path, "gh-bitrotcafe-bitbotplugins/whoami"). */
 export type Source = { kind: 'module' | 'plugin'; name: string };
 
 type Entry = { level: Level; source: Source; message: string; fields?: Fields; error?: unknown; ref?: string };

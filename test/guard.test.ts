@@ -97,12 +97,15 @@ test('a listener runs as its plugin, so what it starts is attributed to it', asy
 });
 
 test('blame: a plugin frame on the stack (path or file URL, builtins too), else the running plugin', () => {
-  const repo = join('/app/plugins/repos/bitbot-plugins');
-  registerPluginDir(repo, 'bitbot-plugins');
-  registerPluginDir(join(repo, 'whoami'), 'bitbot-plugins/whoami');
+  const repo = join('/app/plugins/repos/gh-bitrotcafe-bitbotplugins');
+  registerPluginDir(repo, 'gh-bitrotcafe-bitbotplugins');
+  registerPluginDir(join(repo, 'whoami'), 'gh-bitrotcafe-bitbotplugins/whoami');
   registerPluginDir('/app/builtin/ping', 'builtin/ping');
   const stack = (...frames: string[]) => ['Error: x', ...frames.map((f) => `    at fn (${f}:1:1)`)].join('\n');
-  assert.equal(pluginFromStack(stack('/app/node_modules/x/index.js', `${repo}/whoami/node_modules/y/z.js`)), 'bitbot-plugins/whoami');
+  assert.equal(
+    pluginFromStack(stack('/app/node_modules/x/index.js', `${repo}/whoami/node_modules/y/z.js`)),
+    'gh-bitrotcafe-bitbotplugins/whoami',
+  );
   assert.equal(pluginFromStack(stack(`${pathToFileURL('/app/builtin/ping').href}/index.ts`)), 'builtin/ping');
   assert.equal(pluginFromStack(stack('/app/builtin/pingpong/index.ts')), undefined, 'a folder name prefix is not a match');
   assert.equal(pluginFromStack(stack('/app/src/index.ts')), undefined);

@@ -6,8 +6,8 @@ import { after, before, beforeEach, test } from 'node:test';
 import { Events, type Message } from '@fluxerjs/core';
 import type { Command, CommandContext } from '../src/plugin.js';
 
-// See repos.test.ts: PLUGINS_DIR first, then dynamic imports.
-process.env.PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-dispatch-'));
+// See repos.test.ts: BITBOT_PLUGINS_DIR first, then dynamic imports.
+process.env.BITBOT_PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-dispatch-'));
 const { migrate, openDb, setDb } = await import('../src/db/index.js');
 const { handleMessage, punctuationPrompt, resetRefusals } = await import('../src/dispatch.js');
 const { commands } = await import('../src/registry.js');

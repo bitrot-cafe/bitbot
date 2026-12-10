@@ -10,7 +10,7 @@ import type { Database } from './schema.js';
 
 /*
  * The database. One Kysely instance, either SQLite (small installs, dev) or Postgres (large installs),
- * chosen by DATABASE_URL. Migrations are portable, so the same schema runs on both, and db:copy moves
+ * chosen by BITBOT_DATABASE_URL. Migrations are portable, so the same schema runs on both, and db:copy moves
  * data between them.
  */
 
@@ -21,7 +21,7 @@ export type Backend = 'sqlite' | 'postgres';
 export function backendOf(url: string): Backend {
   if (url.startsWith('sqlite:')) return 'sqlite';
   if (/^postgres(ql)?:\/\//.test(url)) return 'postgres';
-  throw new Error(`DATABASE_URL must start with sqlite: or postgres:// (got "${url.split(':')[0]}:")`);
+  throw new Error(`BITBOT_DATABASE_URL must start with sqlite: or postgres:// (got "${url.split(':')[0]}:")`);
 }
 
 /** Open a database from a URL. Doesn't migrate; see migrate(). */

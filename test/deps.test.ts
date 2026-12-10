@@ -7,9 +7,9 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import type { Db } from '../src/db/index.js';
 
-// Nothing here touches PLUGINS_DIR, but point it at scratch anyway (see repos.test.ts).
+// Nothing here touches BITBOT_PLUGINS_DIR, but point it at scratch anyway (see repos.test.ts).
 const root = await mkdtemp(join(tmpdir(), 'bitbot-deps-'));
-process.env.PLUGINS_DIR = root;
+process.env.BITBOT_PLUGINS_DIR = root;
 const { migrate, openDb, setDb } = await import('../src/db/index.js');
 const { approve, depsState, describeDeps, install, isApproved, parseLock } = await import('../src/deps.js');
 const { parseMeta } = await import('../src/plugin-meta.js');

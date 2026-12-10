@@ -79,12 +79,12 @@ export function parsePermissions(text: string, source = 'permissions.yaml'): Map
 }
 
 /**
- * Load permissions.yaml (PERMISSIONS_FILE, default permissions.yaml in the app folder). A missing default
- * file means "owner only"; a missing file that PERMISSIONS_FILE names, or any problem in it, throws.
+ * Load permissions.yaml (BITBOT_PERMISSIONS_FILE, default permissions.yaml in the app folder). A missing default
+ * file means "owner only"; a missing file that BITBOT_PERMISSIONS_FILE names, or any problem in it, throws.
  * Returns where it was read from, or null.
  */
 export function loadPermissions(): string | null {
-  const configured = readEnv('PERMISSIONS_FILE');
+  const configured = readEnv('BITBOT_PERMISSIONS_FILE');
   const path = configured ? (isAbsolute(configured) ? configured : join(appRoot, configured)) : join(appRoot, 'permissions.yaml');
   let text: string;
   try {

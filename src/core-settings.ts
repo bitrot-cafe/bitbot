@@ -2,22 +2,22 @@ import { readEnv } from './config.js';
 import { defineSettings, getSetting } from './settings.js';
 
 /*
- * The core's own settings (scope "core"). Most have an environment variable (LOG_CHANNEL_ID, ...): set,
+ * The core's own settings (scope "core"). Most have an environment variable (BITBOT_LOG_CHANNEL, ...): set,
  * it pins the value over what's stored in the database, which is how a deployment fixes a setting (see
  * settings.ts). A bad env value is fatal at startup (index.ts checks coreSettingProblems); until then it's
  * ignored, so logging can never throw.
  */
 const PREFIX_PATTERN = '\\S{1,8}';
-// PREFIX in the environment is the prefix setting's default. A bad one is reported (fatal, like every
+// BITBOT_PREFIX in the environment is the prefix setting's default. A bad one is reported (fatal, like every
 // other bad environment value) in its own words, and '!' is declared instead so it's reported once.
-const envPrefix = readEnv('PREFIX');
+const envPrefix = readEnv('BITBOT_PREFIX');
 const badPrefix = envPrefix !== undefined && !new RegExp(`^(?:${PREFIX_PATTERN})$`, 'u').test(envPrefix);
 
 export const coreSettingProblems = defineSettings('core', {
   prefix: {
     type: 'string',
     description: 'Command prefix (per guild: coming). Mentioning the bot always works too.',
-    // PREFIX in the environment is the default rather than a pin, so guilds can still choose their own.
+    // BITBOT_PREFIX in the environment is the default rather than a pin, so guilds can still choose their own.
     default: badPrefix ? '!' : (envPrefix ?? '!'),
     env: false,
     perGuild: true,
@@ -27,7 +27,6 @@ export const coreSettingProblems = defineSettings('core', {
     type: 'number',
     description: 'Default seconds between uses of a command, per user, for commands that set none. 0: off. Bot root and admins are exempt.',
     default: 5,
-    env: 'COMMAND_COOLDOWN',
     perGuild: true,
   },
   punctuation: {
@@ -43,34 +42,29 @@ export const coreSettingProblems = defineSettings('core', {
     type: 'string',
     description: 'Bot status text. Placeholders: {prefix}, {guilds}.',
     default: '{prefix}help | Live in {guilds} guilds',
-    env: 'BOT_STATUS',
   },
   log_channel: {
     type: 'id',
     description: 'Channel that receives notices, warnings and errors. Use a private channel.',
-    env: 'LOG_CHANNEL_ID',
   },
   debug: {
     type: 'boolean',
     description: 'Debug mode: debug logs, error details in replies, "DEBUG: commit" status, plugin guardrails off.',
     default: false,
-    env: 'DEBUG',
     rootOnly: true, // also turns plugin guardrails off
   },
   help_page_path: {
     type: 'string',
     description: 'Where to write the static HTML command list, e.g. public/help.html. Empty: none.',
-    env: 'HELP_PAGE_PATH',
     rootOnly: true, // a path on the host: a typo could overwrite another file
   },
   help_url: {
     type: 'url',
     description: 'Public URL of that page; !help links to it.',
-    env: 'HELP_URL',
   },
 });
 
-if (badPrefix) coreSettingProblems.push(`PREFIX: "${envPrefix}" isn't a valid prefix (1 to 8 characters, no spaces)`);
+if (badPrefix) coreSettingProblems.push(`BITBOT_PREFIX: "${envPrefix}" isn't a valid prefix (1 to 8 characters, no spaces)`);
 
 export const coreSettings = {
   /** The prefix in a guild (its own, else the bot-wide one); bot-wide for DMs. */

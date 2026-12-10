@@ -47,7 +47,7 @@ export type AuditLogTable = {
   source: string;
   /** e.g. "setting.set", "plugin.enable". */
   action: string;
-  /** What it was done to, e.g. "core.status", "bitbot-plugins/whoami", a user ID. */
+  /** What it was done to, e.g. "core.status", "gh-bitrotcafe-bitbotplugins/whoami", a user ID. */
   target: string;
   /** JSON object with anything else worth keeping. */
   details: string;
@@ -93,7 +93,7 @@ export type PluginReposTable = {
   updated_by: string | null;
 };
 
-/** The allowlist (0002): plugin paths that load ("builtin/ping", "local/mine", "bitbot-plugins/whoami"). */
+/** The allowlist (0002): plugin paths that load ("builtin/ping", "local/mine", "gh-bitrotcafe-bitbotplugins/whoami"). */
 export type PluginsEnabledTable = {
   path: string;
   enabled_at: string;

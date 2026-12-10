@@ -26,10 +26,10 @@ import { startStatus } from './status.js';
 const log = createLogger('core');
 
 if (!token) {
-  log.error('FLUXER_BOT_TOKEN is not set. Copy .env.example to .env and fill it in.');
+  log.error('BITBOT_TOKEN is not set. Copy .env.example to .env and fill it in.');
   process.exit(1);
 }
-// A core setting's env value of the wrong type (e.g. DEBUG=*) is a configuration mistake: say so and stop,
+// A core setting's env value of the wrong type (e.g. BITBOT_DEBUG=*) is a configuration mistake: say so and stop,
 // rather than silently running with the default.
 if (coreSettingProblems.length) {
   log.error(`Invalid environment: ${coreSettingProblems.join('; ')}`);

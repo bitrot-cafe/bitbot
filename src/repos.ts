@@ -15,10 +15,10 @@ import { code } from './text.js';
  * Where plugins come from, and which ones load.
  *
  *   builtin/<plugin>            shipped in the image, versioned with the core (read-only)
- *   PLUGINS_DIR/local/<plugin>  yours: the bot only installs approved dependencies here (node_modules)
- *   PLUGINS_DIR/repos/<repo>/   git clones the bot manages: disposable, rebuilt from the database
+ *   BITBOT_PLUGINS_DIR/local/<plugin>  yours: the bot only installs approved dependencies here (node_modules)
+ *   BITBOT_PLUGINS_DIR/repos/<repo>/   git clones the bot manages: disposable, rebuilt from the database
  *
- * A plugin's path is its allowlist entry: "builtin/ping", "local/mine", "bitbot-plugins/whoami" (or just
+ * A plugin's path is its allowlist entry: "builtin/ping", "local/mine", "gh-bitrotcafe-bitbotplugins/whoami" (or just
  * "<repo>" when the repo is itself one plugin). Only paths in the allowlist (plugins_enabled) load.
  *
  * Security: bot root can make the bot fetch and run code from any HTTPS repo. git and npm are run with
@@ -136,7 +136,7 @@ export async function findPluginFolders(): Promise<PluginFolder[]> {
 }
 
 /**
- * Find a plugin by path ("bitbot-plugins/whoami"), id ("whoami") or folder name, if that's unambiguous.
+ * Find a plugin by path ("gh-bitrotcafe-bitbotplugins/whoami"), id ("whoami") or folder name, if that's unambiguous.
  * Throws a readable reason.
  */
 export async function findPlugin(query: string, folders?: PluginFolder[], prefix = coreSettings.prefix()): Promise<PluginFolder> {
@@ -185,8 +185,45 @@ const inRepo = (path: string, repo: string) => path === repo || path.startsWith(
 /** A repo folder name: can't climb out of repos/ or look like an option. */
 export const validRepoName = (name: string) => /^[a-z0-9][a-z0-9._-]{0,63}$/.test(name) && !name.includes('..');
 
-/** Check a repo URL and derive its folder name. Returns { name } or { error }. */
-export function parseRepoUrl(raw: string): { name: string; url: string } | { error: string } {
+/** Short names for the big hosts; any other host is shortened by hostPart. */
+const KNOWN_HOSTS: Record<string, string> = {
+  'github.com': 'gh',
+  'codeberg.org': 'cb',
+  'gitlab.com': 'gl',
+  'bitbucket.org': 'bb',
+  'git.sr.ht': 'srht',
+};
+/** The short names only the known hosts may have: another host deriving one would read as that host. */
+const SHORT_NAMES = new Set(Object.values(KNOWN_HOSTS));
+/** Second-level labels dropped with the TLD (repos.example.co.uk → example). Not a public-suffix list. */
+const SECOND_LEVEL = new Set(['co', 'com', 'net', 'org', 'ac', 'gov', 'edu', 'ne', 'or']);
+/** Each part of a derived folder name is cut to this: 12 + 16 + 24 + 2 separators = 54, within validRepoName's 64. */
+export const NAME_LIMITS = { host: 12, owner: 16, repo: 24 };
+
+/** Lower case letters and digits only (hyphens too are dropped, so the separators are unambiguous). */
+const alnum = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * A host's part of a folder name: a known short name (github.com → gh), else the registrable name
+ * (git.bitrot.cafe → bitrot, repos.example.co.uk → example), else, for an IP or a host without dots, the
+ * host without dots (192.168.1.19 → 192168119).
+ */
+function hostPart(hostname: string) {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  if (KNOWN_HOSTS[host]) return KNOWN_HOSTS[host];
+  if (!host.includes('.') || /^\d+(\.\d+){3}$/.test(host) || host.startsWith('[')) return alnum(host);
+  const labels = host.split('.');
+  labels.pop(); // the TLD
+  if (labels.length > 1 && SECOND_LEVEL.has(labels.at(-1)!)) labels.pop();
+  return alnum(labels.at(-1)!);
+}
+
+/**
+ * Check a repo URL and work out its folder name: `<host>-<owner>-<repo>` (github.com/bitrot-cafe/bitbot-plugins
+ * → gh-bitrotcafe-bitbotplugins), each part cut to NAME_LIMITS; GitLab subgroups between owner and repo are
+ * left out. `name` (from --name) is used instead when given. Returns { name, url } or { error }.
+ */
+export function parseRepoUrl(raw: string, name?: string): { name: string; url: string } | { error: string } {
   let url: URL;
   try {
     url = new URL(raw);
@@ -195,10 +232,27 @@ export function parseRepoUrl(raw: string): { name: string; url: string } | { err
   }
   if (url.protocol !== 'https:') return { error: 'only https:// URLs are allowed' };
   if (url.username || url.password) return { error: "URLs with credentials in them aren't allowed" };
-  const last = url.pathname.replace(/\/+$/, '').split('/').pop() ?? '';
-  const name = last.replace(/\.git$/, '').toLowerCase();
-  if (!validRepoName(name)) {
-    return { error: `can't use ${code(last || url.pathname)} as a folder name (letters, digits, . _ -)` };
+  if (name === undefined) {
+    const segments = url.pathname.split('/').filter(Boolean);
+    const parts = {
+      host: hostPart(url.hostname),
+      owner: segments.length > 1 ? alnum(segments[0]!) : '',
+      repo: segments.length > 1 ? alnum(segments.at(-1)!.replace(/\.git$/i, '')) : '',
+    };
+    if (!KNOWN_HOSTS[url.hostname.toLowerCase()] && SHORT_NAMES.has(parts.host)) {
+      return { error: `${code(url.hostname)} would be named like a well-known host (\`${parts.host}-…\`): give a name with \`--name\`` };
+    }
+    const empty = (Object.keys(parts) as (keyof typeof parts)[]).filter((k) => !parts[k]);
+    if (empty.length) {
+      return { error: `can't make a folder name from this URL (no ${empty.join(' or ')} part): give one with \`--name\`` };
+    }
+    name = [parts.host.slice(0, NAME_LIMITS.host), parts.owner.slice(0, NAME_LIMITS.owner), parts.repo.slice(0, NAME_LIMITS.repo)].join(
+      '-',
+    );
+  } else if (!name) {
+    return { error: 'the name is empty' };
+  } else if (!validRepoName(name)) {
+    return { error: `${code(name)} can't be a folder name (lower case letters, digits, . _ -; at most 64)` };
   }
   if (RESERVED_REPOS.has(name)) return { error: `${code(name)} is a reserved name` };
   return { name, url: url.toString() };
@@ -371,12 +425,16 @@ export async function listRepos(): Promise<RepoStatus[]> {
  * Step 1 of adding: clone into a staging folder and report what's in it. Nothing is recorded yet; call
  * finishAdd or abortAdd. The returned row records the exact commit shown, which is what gets installed.
  */
-export async function startAdd(rawUrl: string, ref = '') {
-  const parsed = parseRepoUrl(rawUrl);
+export async function startAdd(rawUrl: string, ref = '', name?: string) {
+  const parsed = parseRepoUrl(rawUrl, name);
   if ('error' in parsed) throw new Error(parsed.error);
   if (ref && !validRef(ref)) throw new Error(`${code(ref)} isn't a valid branch or tag name`);
-  const { name, url } = parsed;
-  if ((await repoRows()).some((r) => r.name === name)) throw new Error(`a repo called ${code(name)} is already managed`);
+  const { url } = parsed;
+  name = parsed.name;
+  // Refused, not suffixed: a crafted repo can't take a name by arriving first and pushing the real one aside.
+  const taken = (await repoRows()).find((r) => r.name === name);
+  if (taken?.url === url) throw new Error(`this repo is already added, as ${code(name)}`);
+  if (taken) throw new Error(`${code(name)} is already used by ${code(taken.url, 200)}; pass \`--name\``);
   const staging = stagingDir(name);
   const commit = await clone({ url, ref, commit: '' }, staging);
   const plugins = (await scanRepo(name, staging)).map((p) => ({ ...p, dir: join(repoDir(name), p.dir.slice(staging.length)) }));

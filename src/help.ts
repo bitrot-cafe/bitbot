@@ -77,7 +77,7 @@ const escapeHtml = (s: string) =>
 
 /**
  * Write a static help page listing every command, if one is configured (setting core.help_page_path, or
- * HELP_PAGE_PATH). Call after plugins load.
+ * BITBOT_HELP_PAGE_PATH). Call after plugins load.
  * Returns the path written, or null if not configured or the write failed.
  */
 export async function writeHelpPage(botName: string): Promise<string | null> {

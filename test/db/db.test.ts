@@ -39,80 +39,102 @@ test(`migrations apply and are idempotent (${describeUrl(url)})`, async () => {
 const GUILD = '1000000000000000001';
 const OTHER = '1000000000000000002';
 
-test('settings: env > guild > bot-wide > default; secrets never stored', async () => {
+test('settings: env (core only, BITBOT_<KEY>) > guild > bot-wide > default; secrets never stored', async () => {
   const defs = {
     name: { type: 'string', description: 'x', default: 'dflt' },
-    count: { type: 'number', description: 'x', env: 'TEST_COUNT_ENV' },
+    count: { type: 'number', description: 'x' },
     flag: { type: 'boolean', description: 'x', required: true },
-    token: { type: 'string', description: 'x', secret: true },
+    api_key: { type: 'string', description: 'x', secret: true },
     greeting: { type: 'string', description: 'x', default: 'hi', perGuild: true },
   } satisfies Record<string, import('../../src/settings.js').SettingDef>;
-  assert.deepEqual(settings.defineSettings('test', defs), []);
+  assert.deepEqual(settings.defineSettings('core', defs), []);
   await settings.loadSettings();
-  assert.deepEqual(settings.resolve('test', 'name'), { value: 'dflt', source: 'default', envName: 'TEST_NAME' });
+  assert.deepEqual(settings.resolve('core', 'name'), { value: 'dflt', source: 'default', envName: 'BITBOT_NAME' });
 
-  await settings.setSetting('test', 'name', 'stored', 'tester');
-  assert.equal(settings.getSetting('test', 'name'), 'stored');
+  await settings.setSetting('core', 'name', 'stored', 'tester');
+  assert.equal(settings.getSetting('core', 'name'), 'stored');
   await settings.loadSettings(); // survives a reload from the database
-  assert.equal(settings.resolve('test', 'name').source, 'db');
+  assert.equal(settings.resolve('core', 'name').source, 'db');
 
   // Env is read when a scope is declared, and wins.
-  process.env.TEST_NAME = 'from-env';
-  settings.defineSettings('test', defs);
-  assert.deepEqual(settings.resolve('test', 'name'), { value: 'from-env', source: 'env', envName: 'TEST_NAME' });
-  await assert.rejects(settings.setSetting('test', 'name', 'x', 't'), /set by TEST_NAME/);
-  delete process.env.TEST_NAME;
+  process.env.BITBOT_NAME = 'from-env';
+  settings.defineSettings('core', defs);
+  assert.deepEqual(settings.resolve('core', 'name'), { value: 'from-env', source: 'env', envName: 'BITBOT_NAME' });
+  await assert.rejects(settings.setSetting('core', 'name', 'x', 't'), /set by BITBOT_NAME/);
+  delete process.env.BITBOT_NAME;
 
   // NAME_FILE (Docker secrets) wins over NAME.
   const dir = await mkdtemp(join(tmpdir(), 'bitbot-env-'));
   await writeFile(join(dir, 'count'), ' 42\n');
-  process.env.TEST_COUNT_ENV_FILE = join(dir, 'count');
-  process.env.TEST_COUNT_ENV = '1';
-  settings.defineSettings('test', defs);
-  assert.equal(settings.getSetting('test', 'count'), 42);
-  delete process.env.TEST_COUNT_ENV_FILE;
-  delete process.env.TEST_COUNT_ENV;
+  process.env.BITBOT_COUNT_FILE = join(dir, 'count');
+  process.env.BITBOT_COUNT = '1';
+  settings.defineSettings('core', defs);
+  assert.equal(settings.getSetting('core', 'count'), 42);
+  delete process.env.BITBOT_COUNT_FILE;
+  delete process.env.BITBOT_COUNT;
 
   // A bad env value is reported, and ignored rather than thrown on every read.
-  process.env.TEST_FLAG = '*';
-  assert.match(settings.defineSettings('test', defs).join(), /TEST_FLAG: `\*` isn't true\/false/);
-  assert.equal(settings.resolve('test', 'flag').source, 'missing');
-  delete process.env.TEST_FLAG;
-  process.env.TEST_COUNT_ENV_FILE = join(dir, 'nope');
-  assert.match(settings.defineSettings('test', defs).join(), /TEST_COUNT_ENV_FILE points at/);
-  delete process.env.TEST_COUNT_ENV_FILE;
-  settings.defineSettings('test', defs);
+  process.env.BITBOT_FLAG = '*';
+  assert.match(settings.defineSettings('core', defs).join(), /BITBOT_FLAG: `\*` isn't true\/false/);
+  assert.equal(settings.resolve('core', 'flag').source, 'missing');
+  delete process.env.BITBOT_FLAG;
+  process.env.BITBOT_COUNT_FILE = join(dir, 'nope');
+  assert.match(settings.defineSettings('core', defs).join(), /BITBOT_COUNT_FILE points at/);
+  delete process.env.BITBOT_COUNT_FILE;
+  settings.defineSettings('core', defs);
 
-  assert.deepEqual(settings.missingRequired('test'), ['flag']);
-  await settings.setSetting('test', 'flag', 'on', 't');
-  assert.equal(settings.getSetting('test', 'flag'), true);
-  assert.deepEqual(settings.missingRequired('test'), []);
+  assert.deepEqual(settings.missingRequired('core'), ['flag']);
+  await settings.setSetting('core', 'flag', 'on', 't');
+  assert.equal(settings.getSetting('core', 'flag'), true);
+  assert.deepEqual(settings.missingRequired('core'), []);
 
-  await assert.rejects(settings.setSetting('test', 'count', 'many', 't'), /isn't a number/);
-  await assert.rejects(settings.setSetting('test', 'token', 'hunter2', 't'), /is a secret/);
-  process.env.TEST_TOKEN = 'hunter2';
-  settings.defineSettings('test', defs);
-  const shown = settings.describeScope('test').find((s) => s.key === 'token')!;
+  await assert.rejects(settings.setSetting('core', 'count', 'many', 't'), /isn't a number/);
+  await assert.rejects(settings.setSetting('core', 'api_key', 'hunter2', 't'), /is a secret/);
+  process.env.BITBOT_API_KEY = 'hunter2';
+  settings.defineSettings('core', defs);
+  const shown = settings.describeScope('core').find((s) => s.key === 'api_key')!;
   assert.equal(shown.display, '(set)'); // never the value
-  delete process.env.TEST_TOKEN;
-  settings.defineSettings('test', defs);
-  const rows = await db.selectFrom('settings').selectAll().where('scope', '=', 'test').execute();
-  assert.ok(!rows.some((r) => r.key === 'token'), 'secret must not be stored');
+  delete process.env.BITBOT_API_KEY;
+  settings.defineSettings('core', defs);
+  const rows = await db.selectFrom('settings').selectAll().where('scope', '=', 'core').execute();
+  assert.ok(!rows.some((r) => r.key === 'api_key'), 'secret must not be stored');
 
   // Per guild: a guild's value, else the bot-wide one, else the default. Bot-wide settings refuse it.
-  assert.equal(settings.getSetting('test', 'greeting', GUILD), 'hi');
-  await settings.setSetting('test', 'greeting', 'hello', 't');
-  await settings.setSetting('test', 'greeting', 'yo', 't', GUILD);
+  assert.equal(settings.getSetting('core', 'greeting', GUILD), 'hi');
+  await settings.setSetting('core', 'greeting', 'hello', 't');
+  await settings.setSetting('core', 'greeting', 'yo', 't', GUILD);
   await settings.loadSettings();
-  assert.deepEqual(settings.resolve('test', 'greeting', GUILD), { value: 'yo', source: 'guild', envName: 'TEST_GREETING' });
-  assert.equal(settings.getSetting('test', 'greeting', OTHER), 'hello');
-  assert.equal(settings.getSetting('test', 'greeting'), 'hello');
-  await assert.rejects(settings.setSetting('test', 'name', 'x', 't', GUILD), /bot-wide setting/);
-  await settings.unsetSetting('test', 'greeting', GUILD);
-  assert.equal(settings.getSetting('test', 'greeting', GUILD), 'hello');
+  assert.deepEqual(settings.resolve('core', 'greeting', GUILD), { value: 'yo', source: 'guild', envName: 'BITBOT_GREETING' });
+  assert.equal(settings.getSetting('core', 'greeting', OTHER), 'hello');
+  assert.equal(settings.getSetting('core', 'greeting'), 'hello');
+  await assert.rejects(settings.setSetting('core', 'name', 'x', 't', GUILD), /bot-wide setting/);
+  await settings.unsetSetting('core', 'greeting', GUILD);
+  assert.equal(settings.getSetting('core', 'greeting', GUILD), 'hello');
 
-  await settings.unsetSetting('test', 'name');
-  assert.equal(settings.resolve('test', 'name').source, 'default');
+  await settings.unsetSetting('core', 'name');
+  assert.equal(settings.resolve('core', 'name').source, 'default');
+  // Plugins never read the environment: no variable, and a set one is ignored.
+  assert.deepEqual(settings.defineSettings('plugin-x', { name: { type: 'string', description: 'x', default: 'd' } }), []);
+  process.env.PLUGIN_X_NAME = 'from-env';
+  process.env.BITBOT_NAME = 'from-env';
+  settings.defineSettings('plugin-x', settings.definitionsOf('plugin-x'));
+  assert.deepEqual(settings.resolve('plugin-x', 'name'), { value: 'd', source: 'default', envName: '' });
+  delete process.env.PLUGIN_X_NAME;
+  delete process.env.BITBOT_NAME;
+  // A core key whose name would read one of the bot's own variables is a problem: BITBOT_TOKEN, and
+  // BITBOT_PERMISSIONS (whose _FILE form is the permissions file's path).
+  const reserved = settings.defineSettings('core', {
+    token: { type: 'string', description: 'x' },
+    permissions: { type: 'string', description: 'x' },
+    plugins_dir: { type: 'string', description: 'x' },
+    fine: { type: 'string', description: 'x' },
+  });
+  assert.equal(reserved.length, 3, reserved.join('\n'));
+  assert.match(reserved.join(), /token: its environment variable BITBOT_TOKEN clashes with the bot's own BITBOT_TOKEN/);
+  assert.match(
+    reserved.join(),
+    /permissions: its environment variable BITBOT_PERMISSIONS clashes with the bot's own BITBOT_PERMISSIONS_FILE/,
+  );
   // A secret can't be per guild.
   assert.match(
     settings.defineSettings('bad', { t: { type: 'string', description: 'x', secret: true, perGuild: true } }).join(),
@@ -233,10 +255,12 @@ test('settings: pattern and env-less settings (the prefix)', async () => {
     /isn't a valid regular expression/,
   );
   // A secret's bad env value isn't quoted (the problem goes to the console and the log channel).
-  process.env.SEC_TOKEN = 'hunter2 oops';
-  const secret = settings.defineSettings('sec', { token: { type: 'string', description: 'x', secret: true, pattern: '^\\S+$' } }).join();
-  delete process.env.SEC_TOKEN;
-  assert.match(secret, /SEC_TOKEN: the value isn't a valid string matching/);
+  process.env.BITBOT_SECRET_KEY = 'hunter2 oops';
+  const secret = settings
+    .defineSettings('core', { secret_key: { type: 'string', description: 'x', secret: true, pattern: '^\\S+$' } })
+    .join();
+  delete process.env.BITBOT_SECRET_KEY;
+  assert.match(secret, /BITBOT_SECRET_KEY: the value isn't a valid string matching/);
   assert.doesNotMatch(secret, /hunter2/);
 });
 

@@ -44,7 +44,7 @@ const help: Command = {
     const [first = ''] = words;
     const name = (first.startsWith(prefix) ? first.slice(prefix.length) : first).toLowerCase();
     const resolved = name ? resolveCommand(name, words.slice(1)) : null;
-    // A plugin by path (bitbot-plugins/addemote), id (addemote) or title. Ids are unique: duplicates
+    // A plugin by path (gh-bitrotcafe-bitbotplugins/addemote), id (addemote) or title. Ids are unique: duplicates
     // are disabled at load.
     const section = name ? all.find((s) => s.id === name || s.key === name || s.title.toLowerCase() === name) : undefined;
 

@@ -64,20 +64,18 @@ function checkSetting(key: string, def: unknown): string | null {
     default: ['string', 'number', 'boolean'],
     required: ['boolean'],
     secret: ['boolean'],
-    env: ['string', 'boolean'],
     pattern: ['string'],
     restart: ['boolean'],
     perGuild: ['boolean'],
     rootOnly: ['boolean'],
   };
+  if ('env' in def) return `setting "${key}": "env" isn't allowed: plugins don't read environment variables`;
   for (const [field, value] of Object.entries(def)) {
     if (field === 'type' || field === 'description') continue;
     if (!types[field]) return `setting "${key}": unknown field ${JSON.stringify(field)}`;
     if (!types[field].includes(typeof value)) return `setting "${key}": "${field}" must be ${types[field].join(' or ')}`;
   }
-  if (def.env === true) return `setting "${key}": "env" is a variable name, or false`;
-  if (typeof def.env === 'string' && !/^[A-Z][A-Z0-9_]{0,63}$/.test(def.env))
-    return `setting "${key}": "env" must be upper case letters, digits and "_" (e.g. "LASTFM_API_KEY")`;
+
   return null;
 }
 

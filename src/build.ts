@@ -1,3 +1,4 @@
+import { valid } from 'semver';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,11 +57,18 @@ const fluxerVersion: string = (() => {
 
 const commit = process.env.BITBOT_COMMIT || gitCommit() || 'unknown';
 
+/**
+ * A release image passes its version (BITBOT_VERSION, from the tag). Anything else (a branch build, a local
+ * build's "unknown", a checkout) is package.json's version plus the commit: "0.6.2+3c3ef20", or "+dev".
+ */
+const releaseVersion = valid(process.env.BITBOT_VERSION ?? '');
+const shortCommit = commit === 'unknown' ? commit : commit.slice(0, 7);
+
 export const build = {
-  /** Release version from the image tag, or package.json's (+dev) in a checkout. */
-  version: process.env.BITBOT_VERSION || `${packageVersion}+dev`,
+  /** The release version, or package.json's plus the commit (0.6.2+3c3ef20; 0.6.2+dev without one). */
+  version: releaseVersion ?? `${packageVersion}+${shortCommit === 'unknown' ? 'dev' : shortCommit}`,
   /** Short commit hash, or "unknown". */
-  commit: commit === 'unknown' ? commit : commit.slice(0, 7),
+  commit: shortCommit,
   /** The fluxer.js (@fluxerjs/core) version plugins run against. */
   fluxer: fluxerVersion,
 };

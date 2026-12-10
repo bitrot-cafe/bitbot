@@ -7,7 +7,7 @@ const exec = promisify(execFile);
 
 /**
  * The environment for git and npm: enough to run, without the bot's own variables (the token,
- * DATABASE_URL, settings pinned in env), so they aren't handed to a dependency's install script directly.
+ * BITBOT_DATABASE_URL, settings pinned in env), so they aren't handed to a dependency's install script directly.
  * This is not isolation: install scripts run as the bot's user, so they can still read the secret files
  * (/run/secrets/*), the SQLite database, and the bot process's environment through /proc. Only enable
  * plugins whose dependencies you trust.
@@ -32,7 +32,7 @@ function childEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     GIT_TERMINAL_PROMPT: '0', // never wait for a password prompt
     // Git looks for a repository in parent folders too. A folder in repos/ without its own .git would
-    // otherwise resolve to whatever checkout PLUGINS_DIR sits in (the dev checkout), and repair would
+    // otherwise resolve to whatever checkout BITBOT_PLUGINS_DIR sits in (the dev checkout), and repair would
     // reset that. Stop the search at repos/.
     GIT_CEILING_DIRECTORIES: join(pluginsDir, 'repos'),
   };

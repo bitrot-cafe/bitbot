@@ -1,4 +1,4 @@
-import { readEnv } from './config.js';
+import { FIXED_ENV, readEnv } from './config.js';
 import { db } from './db/index.js';
 import { NONE as GLOBAL } from './db/schema.js';
 import { code } from './text.js';
@@ -26,13 +26,10 @@ export type SettingDef = {
   default?: SettingValue;
   /** The plugin/core can't work without it. Shown as missing in !admin config and plugin info. */
   required?: boolean;
-  /** Tokens, passwords: env or NAME_FILE only. */
+  /** Tokens, passwords: never stored in the database (a core one comes from BITBOT_<KEY> or BITBOT_<KEY>_FILE). */
   secret?: boolean;
-  /**
-   * Environment variable that pins the value (wins over the database). Default: SCOPE_KEY in upper case
-   * (e.g. access-sync / interval → ACCESS_SYNC_INTERVAL). `false`: no env variable.
-   */
-  env?: string | false;
+  /** Core settings only: `false` means no environment variable (otherwise BITBOT_<KEY> pins it, over the database). */
+  env?: false;
   /** For strings: a regular expression the whole value must match (it's anchored for you), e.g. "\\S{1,8}". */
   pattern?: string;
   /** Changes only apply after a restart (shown as a hint). */
@@ -52,9 +49,15 @@ const scopesById = new Map<string, Scope>();
 const stored = new Map<string, Map<string, SettingValue>>();
 const id = (scope: string, key: string) => `${scope}\u0000${key}`;
 
-/** The env variable for a setting, or '' if it has none (env: false). */
+/**
+ * The env variable that pins a setting: BITBOT_<KEY> for a core setting, '' for none (`env: false`). Plugins
+ * never read the environment, so their settings have none.
+ */
 export const envNameFor = (scope: string, key: string, def: SettingDef) =>
-  def.env === false ? '' : (def.env ?? `${scope}_${key}`.toUpperCase().replace(/[^A-Z0-9]+/g, '_'));
+  def.env === false || scope !== 'core' ? '' : `BITBOT_${key.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`;
+
+/** Names a derived one can't take: the fixed ones, and each with `_FILE` (readEnv's secret-file form). */
+const takenEnv = new Set(FIXED_ENV.flatMap((n) => [n, `${n}_FILE`]));
 
 const patterns = new Map<string, RegExp>();
 /** A setting's pattern, matching the whole value (as documented), compiled once. Throws if it's invalid. */
@@ -145,6 +148,10 @@ export function defineSettings(scope: string, defs: Record<string, SettingDef>):
     }
     const name = envNameFor(scope, key, def);
     if (!name) continue;
+    if (takenEnv.has(name) || takenEnv.has(`${name}_FILE`)) {
+      problems.push(`${key}: its environment variable ${name} clashes with the bot's own ${takenEnv.has(name) ? name : `${name}_FILE`}`);
+      continue;
+    }
     let raw: string | undefined;
     try {
       raw = readEnv(name);

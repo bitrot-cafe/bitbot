@@ -178,8 +178,8 @@ export async function install(p: PluginFolder, info: DepsInfo) {
   );
 }
 
-/** Local plugins' dependencies are approved automatically (AUTO_INSTALL_LOCAL_DEPS=true): you wrote them. */
-export const autoApproveLocal = () => isOn(readEnv('AUTO_INSTALL_LOCAL_DEPS'));
+/** Local plugins' dependencies are approved automatically (BITBOT_AUTO_INSTALL_LOCAL_DEPS=true): you wrote them. */
+export const autoApproveLocal = () => isOn(readEnv('BITBOT_AUTO_INSTALL_LOCAL_DEPS'));
 
 /** What root is asked to approve, for a prompt. */
 export function describeDeps(path: string, info: DepsInfo) {

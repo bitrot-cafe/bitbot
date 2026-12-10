@@ -139,7 +139,7 @@ const pluginsList: Command = {
 
     const render = (page: number, reactions: boolean) => {
       let text = safeMode
-        ? `**Safe mode** (${safeModeReason}): nothing loads until ${safeModeReason === 'SAFE_MODE=true' ? 'the bot restarts without it' : 'the next restart'}.\n\n`
+        ? `**Safe mode** (${safeModeReason}): nothing loads until ${safeModeReason === 'BITBOT_SAFE_MODE=true' ? 'the bot restarts without it' : 'the next restart'}.\n\n`
         : '';
       // A section's heading on every page it appears on.
       for (const s of SECTIONS) {
@@ -274,14 +274,23 @@ const repos: Command = {
 const add: Command = {
   name: 'add',
   description: 'Clone a plugin repo (any HTTPS git URL) and list its plugins. Enables nothing: plugins are opt-in.',
-  usage: '<https-url> [branch|tag]',
+  usage: '<https-url> [branch|tag] [--name folder]',
+  options: [
+    { name: 'url', type: 'string', description: 'The HTTPS git URL' },
+    { name: 'ref', type: 'string', required: false, description: 'A branch or tag (default: the default branch)' },
+    {
+      name: 'name',
+      type: 'string',
+      required: false,
+      description: 'The folder name, instead of the one made from the URL (host-owner-repo)',
+    },
+  ],
   botPermissions: ['AddReactions'],
   run: async (ctx) => {
-    const [url, ref] = ctx.args;
-    if (!url) return ctx.usage();
+    const { url, ref, name } = ctx.options as { url: string; ref?: string; name?: string };
     let added: Awaited<ReturnType<typeof startAdd>>;
     try {
-      added = await startAdd(url, ref);
+      added = await startAdd(url, ref, name);
     } catch (error) {
       return ctx.reply(`Couldn't add it: ${(error as Error).message}`);
     }
@@ -537,9 +546,9 @@ const debug: Command = {
     let note = '';
     if (mode === 'on' || mode === 'off') {
       if (resolve('core', 'debug').source === 'env') {
-        // DEBUG is set in the environment, which wins over the database: override for this run only.
+        // BITBOT_DEBUG is set in the environment, which wins over the database: override for this run only.
         setDebug(mode === 'on');
-        note = ` (DEBUG is set in the environment, so this lasts until the next restart)`;
+        note = ` (BITBOT_DEBUG is set in the environment, so this lasts until the next restart)`;
       } else {
         await setSetting('core', 'debug', mode, who(ctx)); // a database error goes to the error handler
         setDebug(null);

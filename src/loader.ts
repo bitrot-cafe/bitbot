@@ -146,31 +146,31 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
   const { path, meta } = folder;
   if (!meta) return { reason: folder.problem ?? 'unreadable package.json' };
   if (timedOut.has(path)) return { reason: 'took too long to load earlier; restart the bot to try again' };
-  // Checked before import, so an incompatible plugin's code never runs (unless DEBUG=true).
+  // Checked before import, so an incompatible plugin's code never runs (unless BITBOT_DEBUG=true).
   const check = checkApiVersion(meta.api);
   if (check.status === 'incompatible') {
-    if (!isDebug()) return { reason: `${check.reason}. Update the plugin, or set DEBUG=true to load it anyway` };
+    if (!isDebug()) return { reason: `${check.reason}. Update the plugin, or set BITBOT_DEBUG=true to load it anyway` };
     createLogger(path, 'plugin').warn(`Loading anyway (DEBUG mode): ${check.reason}`);
   }
   // fluxer.js is a second version, declared separately (version.ts); the same DEBUG escape applies.
   const fluxer = checkFluxerRange(meta.fluxer);
   if (fluxer.status === 'incompatible') {
-    if (!isDebug()) return { reason: `${fluxer.reason}. Update the plugin, or set DEBUG=true to load it anyway` };
+    if (!isDebug()) return { reason: `${fluxer.reason}. Update the plugin, or set BITBOT_DEBUG=true to load it anyway` };
     createLogger(path, 'plugin').warn(`Loading anyway (DEBUG mode): ${fluxer.reason}`);
   }
   // Dependencies: never installed without root's approval of this exact lockfile (deps.ts).
   let deps = await depsState(folder);
   if (deps.state === 'problem') return { reason: deps.problem };
   if (deps.state === 'approve' && folder.source === 'local' && autoApproveLocal()) {
-    await approve(path, deps.info.lockHash, 'AUTO_INSTALL_LOCAL_DEPS');
+    await approve(path, deps.info.lockHash, 'BITBOT_AUTO_INSTALL_LOCAL_DEPS');
     await audit('core', {
       action: 'plugin.approve',
       target: path,
-      details: { by: 'AUTO_INSTALL_LOCAL_DEPS', packages: deps.info.total, scripts: deps.info.allowed },
+      details: { by: 'BITBOT_AUTO_INSTALL_LOCAL_DEPS', packages: deps.info.total, scripts: deps.info.allowed },
     });
-    log.notice(`Dependencies of ${path} approved automatically (AUTO_INSTALL_LOCAL_DEPS)`);
+    log.notice(`Dependencies of ${path} approved automatically (BITBOT_AUTO_INSTALL_LOCAL_DEPS)`);
     // At startup the log channel isn't connected yet: repeat it once connected (a late load posts above).
-    startupWarnings.push(`Dependencies of ${path} were approved automatically (AUTO_INSTALL_LOCAL_DEPS)`);
+    startupWarnings.push(`Dependencies of ${path} were approved automatically (BITBOT_AUTO_INSTALL_LOCAL_DEPS)`);
     deps = { state: 'install', info: deps.info };
   }
   if (deps.state === 'approve') {
@@ -296,12 +296,12 @@ function register({ folder, meta, ...prepared }: Prepared) {
 /**
  * Load the enabled plugins (TypeScript, run by tsx). Folders and their package.json are checked before
  * any plugin code runs; a broken plugin is logged and skipped. Clashing plugins are all disabled (see
- * findClashes, findDuplicateIds); with DEBUG=true the first one loaded wins instead.
+ * findClashes, findDuplicateIds); with BITBOT_DEBUG=true the first one loaded wins instead.
  */
 export async function loadPlugins() {
   if (safeMode) {
     log.warn(
-      `SAFE MODE (${safeModeReason}): no plugins are loaded. Disable the one causing trouble, then restart${safeModeReason === 'SAFE_MODE=true' ? ' without SAFE_MODE' : ''}.`,
+      `SAFE MODE (${safeModeReason}): no plugins are loaded. Disable the one causing trouble, then restart${safeModeReason === 'BITBOT_SAFE_MODE=true' ? ' without BITBOT_SAFE_MODE' : ''}.`,
     );
     startupWarnings.push(`SAFE MODE: no plugins are loaded (${safeModeReason}).`);
     return;
@@ -360,7 +360,7 @@ export async function loadPlugins() {
     if (clash) {
       abortPlugin(c.folder.path, "it wasn't loaded");
       forgetSettings(c.meta.id);
-      off(c.folder.path, `${clash}. Disable one of them, or set DEBUG=true to load the first`, c.meta.title);
+      off(c.folder.path, `${clash}. Disable one of them, or set BITBOT_DEBUG=true to load the first`, c.meta.title);
     } else register(c);
   }
 

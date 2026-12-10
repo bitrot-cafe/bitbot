@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-// See repos.test.ts: PLUGINS_DIR first, then dynamic imports.
-process.env.PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-commands-'));
+// See repos.test.ts: BITBOT_PLUGINS_DIR first, then dynamic imports.
+process.env.BITBOT_PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-commands-'));
 await import('../src/commands.js');
 const { commands, resolveCommand } = await import('../src/registry.js');
 const { corePaths, findClashes } = await import('../src/loader.js');

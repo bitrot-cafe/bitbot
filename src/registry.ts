@@ -21,7 +21,7 @@ export type Module = { id: string; title: string; description?: string; commands
 export const modules: Module[] = [];
 
 /**
- * A loaded plugin. `path` is its allowlist path ("builtin/ping", "local/mine", "bitbot-plugins/whoami");
+ * A loaded plugin. `path` is its allowlist path ("builtin/ping", "local/mine", "gh-bitrotcafe-bitbotplugins/whoami");
  * `meta` is its package.json; `repo` the managed repo it came from, if any.
  */
 export type LoadedPlugin = Omit<Plugin, 'commands'> & {

@@ -5,9 +5,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import type { Client } from '@fluxerjs/core';
 
-// See repos.test.ts: PLUGINS_DIR first, then dynamic imports.
+// See repos.test.ts: BITBOT_PLUGINS_DIR first, then dynamic imports.
 const root = await mkdtemp(join(tmpdir(), 'bitbot-loader-'));
-process.env.PLUGINS_DIR = root;
+process.env.BITBOT_PLUGINS_DIR = root;
 const { loadLate, startPlugins, stopPlugins, timeouts } = await import('../src/loader.js');
 const { parseMeta } = await import('../src/plugin-meta.js');
 const { pluginFromStack } = await import('../src/guard.js');
@@ -176,7 +176,7 @@ test('fluxer.js: a plugin outside its declared range is refused before its code 
   const future = await plugin('future', 'future', src('future'), { fluxer: '99' });
   const refused = await loadLate(future, client);
   assert.match(refused?.reason ?? '', /built for fluxer\.js `99`, this bot has fluxer\.js \d/);
-  assert.match(refused?.reason ?? '', /set DEBUG=true to load it anyway/);
+  assert.match(refused?.reason ?? '', /set BITBOT_DEBUG=true to load it anyway/);
   const undeclared = await plugin('nofluxer', 'nofluxer', src('nofluxer'), { fluxer: undefined });
   assert.match((await loadLate(undeclared, client))?.reason ?? '', /doesn't declare the fluxer\.js versions/);
   assert.equal((globalThis as any).ran, undefined, 'no code ran');

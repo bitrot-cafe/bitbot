@@ -30,7 +30,7 @@ COPY src ./src
 COPY builtin ./builtin
 # Only the built-in plugins (builtin/) are baked in. The rest live in /app/plugins/local (yours) and
 # /app/plugins/repos (clones the bot manages); mount both writable (see deploy/README.md).
-# data/: the SQLite database (default DATABASE_URL=sqlite:data/bitbot.db); mount it to keep it.
+# data/: the SQLite database (default BITBOT_DATABASE_URL=sqlite:data/bitbot.db); mount it to keep it.
 RUN mkdir -p plugins/local plugins/repos public data && chown -R node:node plugins public data
 USER node
 CMD ["node", "--import", "tsx", "src/index.ts"]

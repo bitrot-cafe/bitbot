@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import type { Db } from '../src/db/index.js';
 
-process.env.PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-crashes-'));
+process.env.BITBOT_PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-crashes-'));
 const { migrate, openDb, setDb } = await import('../src/db/index.js');
 const { checkCrashes, clearCrashes, CRASH_WINDOW_MS, judge, recordCrash, restoreCrashes } = await import('../src/crashes.js');
 const { createStore } = await import('../src/store.js');

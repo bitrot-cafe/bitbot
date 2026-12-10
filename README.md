@@ -6,8 +6,8 @@ Everything runs in containers (Podman). Nothing needs to be installed on the hos
 ## Setup
 
 1. Create a bot in Fluxer (User Settings → Applications), copy its token, and invite it to a server.
-2. `cp .env.example .env` and set `FLUXER_BOT_TOKEN`.
-   For a self-hosted instance, also set `FLUXER_INSTANCE` (e.g. `https://chat.example.com`).
+2. `cp .env.example .env` and set `BITBOT_TOKEN`.
+   For a self-hosted instance, also set `BITBOT_INSTANCE` (e.g. `https://chat.example.com`).
 
 ## Run
 
@@ -53,7 +53,7 @@ Commands have a cooldown (default 5 seconds per user, setting `core.cooldown`); 
 
 ## Who administers the bot: `permissions.yaml`
 
-Bot-wide roles live in `permissions.yaml` (in the app folder, or `PERMISSIONS_FILE`). It's yours: the bot
+Bot-wide roles live in `permissions.yaml` (in the app folder, or `BITBOT_PERMISSIONS_FILE`). It's yours: the bot
 only reads it, at startup, and nothing in chat can change it. Copy `permissions.example.yaml`:
 
 ```yaml
@@ -79,9 +79,9 @@ roles:
 ## Settings, secrets and the database
 
 - **Bootstrap settings** are read from the environment at startup and can't be changed from chat: the
-  token, `FLUXER_INSTANCE`, `DATABASE_URL`, `PLUGINS_DIR`, `PERMISSIONS_FILE`, `SAFE_MODE`,
-  `AUTO_INSTALL_LOCAL_DEPS`. See `.env.example`.
-  `PREFIX` is the default prefix; the prefix itself is a setting (`core.prefix`; per guild: coming).
+  token, `BITBOT_INSTANCE`, `BITBOT_DATABASE_URL`, `BITBOT_PLUGINS_DIR`, `BITBOT_PERMISSIONS_FILE`, `BITBOT_SAFE_MODE`,
+  `BITBOT_AUTO_INSTALL_LOCAL_DEPS`. See `.env.example`.
+  `BITBOT_PREFIX` is the default prefix; the prefix itself is a setting (`core.prefix`; per guild: coming).
 - **Everything else is a setting in the database**, changed from chat by bot admins (root-only settings by root):
 
   | Command | What it does |
@@ -91,14 +91,15 @@ roles:
   | `!admin config set <scope> <key> <value>` | Store a setting (logged to the log channel) |
   | `!admin config unset <scope> <key>` | Back to its default |
 
-  Core settings: `prefix`, `cooldown`, `status`, `log_channel`, `debug` (root), `help_page_path` (root),
-  `help_url`. Plugins declare their own. A setting's environment variable (e.g. `LOG_CHANNEL_ID`) still
-  works and **wins** over the database; `!admin config` shows it as "env". `!admin status` and
+  Core settings: `prefix`, `cooldown`, `punctuation`, `status`, `log_channel`, `debug` (root),
+  `help_page_path` (root), `help_url`. Plugins declare their own. A core setting can be pinned in the
+  environment as `BITBOT_<KEY>` (`BITBOT_LOG_CHANNEL`, `BITBOT_DEBUG`, ...; not `prefix` and `punctuation`):
+  that **wins** over the database, and `!admin config` shows it as "env". Plugins never read the environment. `!admin status` and
   `!root debug` are stored too, so they survive restarts.
 - **Secrets** (tokens, passwords) never go in the database or chat. Set them in the environment, or better,
   as a file: any variable `X` can be given as `X_FILE=/path` (how Docker/compose secrets work).
 - **Database:** SQLite by default (`data/bitbot.db`), which suits small communities; Postgres for large
-  ones (`DATABASE_URL=postgres://…`). The schema is portable, so migrations run on both at startup and
+  ones (`BITBOT_DATABASE_URL=postgres://…`). The schema is portable, so migrations run on both at startup and
   `db:copy` moves data between them (`pnpm db:copy --from <url> --to <url>` in a checkout; in the image,
   `node --import tsx src/db/copy.ts …`, see deploy/README.md). CI runs the tests on both.
 
@@ -117,8 +118,8 @@ database) load. They come from three places:
 | Source | Where | Path (allowlist entry) |
 |---|---|---|
 | Built in | `builtin/` in the image, versioned with the core | `builtin/ping`, `builtin/invite` |
-| Yours | `PLUGINS_DIR/local/<plugin>`; the bot only ever installs dependencies there (`node_modules`) | `local/<plugin>` |
-| Plugin repos | `PLUGINS_DIR/repos/<repo>`: git clones the bot manages | `<repo>/<plugin>` (or `<repo>` for a one-plugin repo) |
+| Yours | `BITBOT_PLUGINS_DIR/local/<plugin>`; the bot only ever installs dependencies there (`node_modules`) | `local/<plugin>` |
+| Plugin repos | `BITBOT_PLUGINS_DIR/repos/<repo>`: git clones the bot manages | `<repo>/<plugin>` (or `<repo>` for a one-plugin repo) |
 
 As bot root:
 
@@ -129,12 +130,20 @@ As bot root:
 | `!root plugins enable <plugin>` | Opt a plugin in after ✅ (approving its dependencies), and load it **without a restart** |
 | `!root plugins disable <plugin>` | Opt it out after ✅ (its data is kept); restarts |
 | `!root plugins approve <plugin>` | Approve an enabled plugin's dependencies when it's waiting for that, and load it |
-| `!root plugins add <https-url> [branch\|tag]` | Clone a repo and list its plugins, after ✅. **Enables nothing** |
+| `!root plugins add <https-url> [branch\|tag] [--name folder]` | Clone a repo and list its plugins, after ✅. **Enables nothing**. Its folder is named `<host>-<owner>-<repo>` (below) unless `--name` gives one |
 | `!root plugins update [repo]` | Fetch, show the new commits (and changed dependencies), apply after ✅; restarts |
 | `!root plugins remove <repo>` | Delete a repo and disable its plugins (their data is kept), after ✅; restarts |
 | `!root plugins repos` | Managed repos, their commits and plugins |
 
-`<plugin>` is a path (`bitbot-plugins/whoami`), the plugin's id (`whoami`) or its folder name.
+`<plugin>` is a path (`gh-bitrotcafe-bitbotplugins/whoami`), the plugin's id (`whoami`) or its folder name.
+
+**Repo folder names** come from the URL: `<host>-<owner>-<repo>`, lower case letters and digits only in each
+part (at most 12, 16 and 24 characters). `https://github.com/bitrot-cafe/bitbot-plugins` becomes
+`gh-bitrotcafe-bitbotplugins`, so its plugins are `gh-bitrotcafe-bitbotplugins/whoami` and so on. github.com,
+codeberg.org, gitlab.com, bitbucket.org and git.sr.ht are `gh`, `cb`, `gl`, `bb` and `srht`; another host is
+its registrable name (`git.example.com` → `example`; one that would come out as one of those five short names
+needs `--name`), an IP address its digits. GitLab subgroups are left out. A name that's
+already used is refused: pick another with `--name` (letters, digits, `.`, `_`, `-`; at most 64).
 
 **Repos are disposable.** The database records each repo's URL and the commit root reviewed; on every
 start the bot puts the clone back into that state: it re-clones a missing one, **discards local changes**,
@@ -148,11 +157,11 @@ install scripts off (`npm ci --ignore-scripts`); only packages listed in the plu
 theirs run. Every package must come from an https tarball with an integrity hash (the npm registry) or a
 local tarball: git dependencies are refused, because npm runs their scripts regardless. An enabled plugin
 waiting for approval at startup is asked about in the log channel (else by DM to the owner); any bot root
-can answer, and ✅ loads it straight away. `AUTO_INSTALL_LOCAL_DEPS=true` skips the question for
+can answer, and ✅ loads it straight away. `BITBOT_AUTO_INSTALL_LOCAL_DEPS=true` skips the question for
 `local/` plugins. Approving narrows what runs at install; the dependency's code still runs inside the bot.
 
 **Guardrails:** two enabled plugins claiming the same command (or a core one), or sharing an id, are
-**all disabled**, and the clash is reported to the log channel. `DEBUG=true` turns this off (first one
+**all disabled**, and the clash is reported to the log channel. `BITBOT_DEBUG=true` turns this off (first one
 loaded wins).
 
 **Crashes:** a plugin's errors are logged under its name and don't stop the bot: a failing command,
@@ -164,7 +173,7 @@ within 10 minutes is **disabled** at the next start (logged, audited; re-enable 
 that can't be traced to a plugin start the bot in safe mode, for that boot only. A plugin crashing the bot
 less often than that (about once every 5 minutes or slower) is never disabled: the logs name it each time.
 
-**Safe mode:** `SAFE_MODE=true` starts the bot with no plugins at all, so one that breaks the bot can be
+**Safe mode:** `BITBOT_SAFE_MODE=true` starts the bot with no plugins at all, so one that breaks the bot can be
 disabled from chat. Remove it and restart afterwards. Not covered by any of the above, because plugins run
 in the bot's process: a plugin stuck in a synchronous loop, one that calls `process.exit`, or one that
 runs the bot out of memory. Safe mode is the way out of those.
@@ -209,12 +218,10 @@ A plugin is a folder with a `package.json` that has a `"bitbot"` object, and an 
   stable; a local dev copy and the published copy share it (only one can be enabled).
 - `title`: display name (default: the id). `roles`: bot roles its commands use, so permissions.yaml can
   be checked for typos. `cooldown`: the default for its commands.
-- `config`: its settings, `{ key: { type, description, default?, required?, secret?, env?, pattern?,
-  perGuild?, restart?, rootOnly? } }` (types: string, number, boolean, id, url). They become
-  `!admin config <id>`; each also reads an environment variable named from the id and key, upper case, with
-  everything else turned into `_` (`access-sync` / `nextcloud_url` → `ACCESS_SYNC_NEXTCLOUD_URL`), or the
-  name in `env`. Mark tokens and passwords
-  `secret: true` (env / `*_FILE` only). A bad env value keeps the plugin from loading.
+- `config`: its settings, `{ key: { type, description, default?, required?, secret?, pattern?,
+  perGuild?, restart?, rootOnly? } }` (types: string, number, boolean, id, url; a description is one line,
+  at most 300 characters). They become `!admin config <id>`. Plugins don't read environment variables, so
+  there's no `env`. Mark tokens and passwords `secret: true`: they're never stored in the database.
 - `allowScripts`: dependencies whose install scripts may run. Leave it out unless one really needs it.
 
 **index.ts** default-exports a **factory**; the bot calls it with `bot`, its helper API. A plugin imports
@@ -342,7 +349,7 @@ code**:
 | Plugin declares | Result |
 |---|---|
 | A compatible API version (same major, minor ≤ the bot's) and a `fluxer` range including the bot's | loads |
-| An incompatible or missing API version, or a missing `fluxer` range, or one excluding the bot's fluxer.js | **not loaded**; shown with the reason in `!root plugins list`. `DEBUG=true` loads it anyway, with a warning. |
+| An incompatible or missing API version, or a missing `fluxer` range, or one excluding the bot's fluxer.js | **not loaded**; shown with the reason in `!root plugins list`. `BITBOT_DEBUG=true` loads it anyway, with a warning. |
 | A malformed `api` or `fluxer` (not `major.minor`; not a semver range, or over 64 characters) | **can't be enabled** (a problem with its package.json, like a missing id) |
 
 Both are required: a plugin that doesn't say what it was written for can't be checked. If the bot can't
@@ -360,9 +367,9 @@ Run development on its own Fluxer application, so testing never touches the real
 |---|---|---|
 | Runs from | a pinned release image (`deploy/`) | the **`:edge`** image (every push to `master`), or this checkout (`podman compose up`) for hot reload |
 | Token | its own application | a separate application |
-| Prefix | `!` | `??` (`PREFIX=??`), so it can share guilds without answering the same commands |
+| Prefix | `!` | `??` (`BITBOT_PREFIX=??`), so it can share guilds without answering the same commands |
 | Guilds | the real ones | a dev guild, plus real ones for realistic tests |
-| Plugins | bot-managed repos (`bitbot-plugins`) | bot-managed repos, plus `plugins/local/` for work in progress |
+| Plugins | bot-managed repos (`gh-bitrotcafe-bitbotplugins`) | bot-managed repos, plus `plugins/local/` for work in progress |
 | Log channel | the ops channel | a channel in the dev guild |
 
 Separate tokens mean both can run at the same time. Plugins are developed in their own checkout,

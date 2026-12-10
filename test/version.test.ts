@@ -86,3 +86,10 @@ test("the bot's own fluxer.js version is a valid semver version", async () => {
   const { build } = await import('../src/build.js');
   assert.notEqual(valid(build.fluxer), null, build.fluxer);
 });
+
+test("the bot's version is always a semver version (a release's, or package.json's plus the commit)", async () => {
+  const { valid } = await import('semver');
+  const { build, packageVersion } = await import('../src/build.js');
+  assert.notEqual(valid(build.version), null, build.version);
+  assert.ok(build.version.startsWith(packageVersion), build.version);
+});

@@ -1,7 +1,7 @@
 # /opt/bitbot/compose.yaml: production, with Postgres. Its own compose project; no ports, outbound HTTPS only.
 #   /opt/bitbot/.env              bootstrap settings (root:docker 660), from deploy/env.example
 #   /opt/bitbot/secrets/          one file per secret (root:docker 640); see deploy/README.md
-#     fluxer_bot_token              the bot token
+#     bot_token                     the bot token
 #     postgres_password             the database password
 #     database_url                  postgres://bitbot:<password>@db:5432/bitbot
 #   /opt/bitbot/plugins/local/    your own plugins, if any (writable by uid 1000: the bot installs their
@@ -21,10 +21,10 @@ services:
     image: ghcr.io/bitrot-cafe/bitbot:0.5.0 # pin a release tag; bump to upgrade
     env_file: .env
     environment:
-      PLUGINS_DIR: /app/plugins
-      FLUXER_BOT_TOKEN_FILE: /run/secrets/fluxer_bot_token
-      DATABASE_URL_FILE: /run/secrets/database_url
-    secrets: [fluxer_bot_token, database_url]
+      BITBOT_PLUGINS_DIR: /app/plugins
+      BITBOT_TOKEN_FILE: /run/secrets/bot_token
+      BITBOT_DATABASE_URL_FILE: /run/secrets/database_url
+    secrets: [bot_token, database_url]
     volumes:
       - ./plugins/local:/app/plugins/local
       - ./plugins/repos:/app/plugins/repos
@@ -59,8 +59,8 @@ services:
     logging: *logging
 
 secrets:
-  fluxer_bot_token:
-    file: ./secrets/fluxer_bot_token
+  bot_token:
+    file: ./secrets/bot_token
   postgres_password:
     file: ./secrets/postgres_password
   database_url:

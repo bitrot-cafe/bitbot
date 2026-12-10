@@ -7,11 +7,11 @@ import { after, before, test } from 'node:test';
 import { promisify } from 'node:util';
 import type { Db } from '../src/db/index.js';
 
-// config.ts reads PLUGINS_DIR at import, so point it at a scratch folder first, and import everything
+// config.ts reads BITBOT_PLUGINS_DIR at import, so point it at a scratch folder first, and import everything
 // that reaches config.ts dynamically, after this. (A static import would run first and use the real
 // plugins/ folder.)
 const root = await mkdtemp(join(tmpdir(), 'bitbot-plugins-'));
-process.env.PLUGINS_DIR = root;
+process.env.BITBOT_PLUGINS_DIR = root;
 const { pluginsDir } = await import('../src/config.js');
 assert.equal(pluginsDir, root, 'tests must not touch the real plugins folder');
 const { migrate, openDb, setDb } = await import('../src/db/index.js');
@@ -72,27 +72,82 @@ async function makeRepo(dir: string) {
   return git(dir, 'rev-parse', 'HEAD');
 }
 
-test('parseRepoUrl: accepts https and derives the folder name', () => {
+test('parseRepoUrl: the folder name is <host>-<owner>-<repo>', () => {
+  const name = (url: string) => {
+    const r = parseRepoUrl(url);
+    return 'error' in r ? r.error : r.name;
+  };
   assert.deepEqual(parseRepoUrl('https://github.com/bitrot-cafe/bitbot-plugins'), {
-    name: 'bitbot-plugins',
+    name: 'gh-bitrotcafe-bitbotplugins',
     url: 'https://github.com/bitrot-cafe/bitbot-plugins',
   });
-  assert.equal((parseRepoUrl('https://example.com/a/Cool.Plugins.git/') as { name: string }).name, 'cool.plugins');
+  // The table in the 0.6 handoff.
+  assert.equal(name('https://codeberg.org/user/pl-ugi-ns'), 'cb-user-plugins');
+  assert.equal(name('https://git.bitrot.cafe/user/repo'), 'bitrot-user-repo');
+  assert.equal(name('https://repos.example.co.uk/grp/sub/repo.git'), 'example-grp-repo', 'second-level label dropped; subgroup left out');
+  assert.equal(name('https://src.example.com/a/b/'), 'example-a-b');
+  assert.equal(name('https://192.168.1.19:3000/a/b'), '192168119-a-b');
+  // Two hosts on one /24 don't collide.
+  assert.notEqual(name('https://192.168.1.19/a/b'), name('https://192.168.1.20/a/b'));
+  // More: known hosts, .git and trailing slashes, case, a host without dots.
+  assert.equal(name('https://gitlab.com/Group/Sub/Deeper/My.Repo.GIT/'), 'gl-group-myrepo');
+  assert.equal(name('https://bitbucket.org/a/b'), 'bb-a-b');
+  assert.equal(name('https://git.sr.ht/~user/repo'), 'srht-user-repo');
+  // An unknown host can't take a known host's short name.
+  for (const lookalike of ['https://gh.example/a/b', 'https://git.cb.dev/a/b', 'https://git.srht.dev/a/b'])
+    assert.match(name(lookalike), /named like a well-known host.*--name/, lookalike);
+  assert.equal((parseRepoUrl('https://gh.example/a/b', 'mine') as { name: string }).name, 'mine');
+  assert.equal(name('https://GitHub.com/A/B.git'), 'gh-a-b');
+  assert.equal(name('https://gitserver/a/b'), 'gitserver-a-b');
+  assert.equal(name('https://example.org/a/b'), 'example-a-b', 'no second-level label');
+  assert.equal(name('https://example.co/a/b'), 'example-a-b');
+  // Each part is cut to its limit: host 12, owner 16, repo 24.
+  assert.equal(
+    name(`https://${'h'.repeat(20)}.com/${'o'.repeat(20)}/${'r'.repeat(30)}`),
+    `${'h'.repeat(12)}-${'o'.repeat(16)}-${'r'.repeat(24)}`,
+  );
+  // Unsafe-looking segments become plain letters behind the host and owner.
+  assert.equal(name('https://github.com/a/-rf'), 'gh-a-rf');
+  assert.equal(name('https://github.com/a/node_modules'), 'gh-a-nodemodules');
 });
 
-test('parseRepoUrl: rejects unsafe URLs and reserved names', () => {
+test('parseRepoUrl: unsafe URLs, and URLs that give no name, are refused; --name replaces the derived name', () => {
   for (const bad of [
     'http://github.com/a/b', // not https
     'git@github.com:a/b.git', // ssh / not a URL
     'https://user:pass@github.com/a/b', // credentials
-    'https://github.com/a/..', // traversal
-    'https://github.com/a/-rf', // option-looking name
-    'https://github.com/a/node_modules',
-    'https://github.com/a/local', // the other plugin sources
-    'https://github.com/a/builtin',
+    'https://github.com/a/..', // traversal: normalized to no path
     'https://github.com/',
+    'https://github.com/only-owner', // no repo part
+    'https://github.com/---/b', // owner empty after stripping
   ]) {
     assert.ok('error' in parseRepoUrl(bad), bad);
+  }
+  assert.match((parseRepoUrl('https://github.com/---/b') as { error: string }).error, /no owner part.*--name/);
+  assert.deepEqual(parseRepoUrl('https://github.com/a/b', 'mine'), { name: 'mine', url: 'https://github.com/a/b' });
+  assert.deepEqual(parseRepoUrl('https://github.com/only-owner', 'mine'), { name: 'mine', url: 'https://github.com/only-owner' });
+  assert.equal((parseRepoUrl('https://github.com/a/b', '') as { error: string }).error, 'the name is empty');
+  for (const bad of ['Has Caps', '-rf', '..', 'a/b', 'x'.repeat(65), '', 'local', 'builtin', 'node_modules']) {
+    assert.ok('error' in parseRepoUrl('https://github.com/a/b', bad), bad);
+  }
+});
+
+test("add: a folder name that's already used is refused (no suffix), before anything is cloned", async () => {
+  await db
+    .insertInto('plugin_repos')
+    .values({ name: 'gh-taken-repo', url: 'https://github.com/taken/repo', ref: '', commit: 'x', updated_at: 'x', updated_by: null })
+    .execute();
+  try {
+    // Another host and owner whose name comes out the same (hyphens are dropped), and the same name by --name.
+    await assert.rejects(
+      repos.startAdd('https://github.com/ta-ken/re-po'),
+      /`gh-taken-repo` is already used by `https:\/\/github\.com\/taken\/repo`; pass `--name`/,
+    );
+    await assert.rejects(repos.startAdd('https://example.invalid/x/y', '', 'gh-taken-repo'), /already used/);
+    // The same repo again: no --name hint (that would clone it twice).
+    await assert.rejects(repos.startAdd('https://github.com/taken/repo'), /^Error: this repo is already added, as `gh-taken-repo`$/);
+  } finally {
+    await db.deleteFrom('plugin_repos').where('name', '=', 'gh-taken-repo').execute();
   }
 });
 
@@ -162,14 +217,16 @@ test('package.json metadata: the bitbot block, npm fields, and what makes it a p
   assert.match(problem({ id: 'x', config: { k: { type: 'date', description: '' } } })!, /"type" must be one of/);
   assert.match(problem({ id: 'x', config: { k: { type: 'string' } } })!, /needs a "description"/);
   assert.match(problem({ id: 'x', config: { k: { type: 'string', description: '', secrett: true } } })!, /unknown field "secrett"/);
-  assert.match(problem({ id: 'x', config: { k: { type: 'string', description: '', env: true } } })!, /"env" is a variable name/);
+  assert.match(
+    problem({ id: 'x', config: { k: { type: 'string', description: '', env: 'MY_KEY' } } })!,
+    /plugins don't read environment variables/,
+  );
   assert.match(problem({ id: 'x', allowScripts: ['--evil'] })!, /allowScripts/);
   assert.match(problem({ id: 'x', api: '0.6.0' })!, /bitbot.api/);
   assert.match(problem({ id: 'x', api: '0.6`\n✅' })!, /bitbot.api/);
   assert.match(problem({ id: 'x', api: `0.${'6'.repeat(3000)}` })!, /bitbot.api/);
   assert.match(problem({ id: 'x', config: { k: { type: 'string', description: 'x'.repeat(301) } } })!, /one line of at most 300/);
   assert.match(problem({ id: 'x', config: { k: { type: 'string', description: 'ok\n✅ fake' } } })!, /one line of at most 300/);
-  assert.match(problem({ id: 'x', config: { k: { type: 'string', description: '', env: 'key`\n' } } })!, /"env" must be upper case/);
   assert.match(problem({ id: 'x', fluxer: 'three' })!, /bitbot.fluxer/);
   assert.match(problem({ id: 'x', fluxer: '3`\n✅ API 0.6' })!, /bitbot.fluxer/);
   assert.match(problem({ id: 'x', fluxer: `3 || ${'3.0.0 || '.repeat(10)}3` })!, /bitbot.fluxer/);
@@ -289,7 +346,7 @@ test("removing a repo forgets it and its plugins' allowlist entries and approval
   await db.deleteFrom('plugin_approvals').execute();
 });
 
-test('repair never reaches a checkout that PLUGINS_DIR sits in (the dev checkout)', async () => {
+test('repair never reaches a checkout that BITBOT_PLUGINS_DIR sits in (the dev checkout)', async () => {
   // The scratch root becomes a git checkout with uncommitted work, like ~/Projects/bitbot around plugins/.
   await writeFile(join(root, '.gitignore'), 'repos/\n');
   await writeFile(join(root, 'work.ts'), 'committed\n');
