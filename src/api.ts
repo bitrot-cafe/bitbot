@@ -5,11 +5,11 @@ import { createLogger } from './logger.js';
 import { permissionLabel, permissionsIn } from './permissions.js';
 import { canActOn, hasRole, hasStaffFlag, rolesOf } from './roles.js';
 import { audit } from './audit.js';
-import { newPluginSignal } from './guard.js';
+import { type PluginLoad, PluginStoppedError } from './guard.js';
 import { botInviteUrl } from './invite.js';
 import type { BotAPI, Command } from './plugin.js';
 import { configFor } from './settings.js';
-import { createStore } from './store.js';
+import { createStore, type Store } from './store.js';
 import { API_VERSION } from './version.js';
 
 /**
@@ -18,27 +18,52 @@ import { API_VERSION } from './version.js';
  * The core doesn't wrap fluxer.js for its own sake (plugins have it as `fluxer`); a helper here earns its
  * place by fixing a library quirk, enforcing a bot policy (canActOn, permissionsIn), or doing what the
  * library lacks (resolveLimit). Plugin-specific data stays in the plugin.
+ *
+ * It belongs to one load of the plugin. Once that load is stopped (closed), everything that reads or acts
+ * for the plugin throws PluginStoppedError: leftover code (a timer it didn't end) can't carry on with empty
+ * settings or write stale data, and the crash handlers let that error pass. Logging and the helpers that
+ * hold no plugin data (fluxer, prefixFor, command, permissionLabel, permissionsIn) keep working.
  */
-export function botApiFor(path: string, id: string): BotAPI {
+export function botApiFor(path: string, id: string, load: PluginLoad): BotAPI {
   const scope = id;
+  /** `fn`, refused once the load is closed. */
+  const open =
+    <A extends unknown[], R>(fn: (...args: A) => R) =>
+    (...args: A): R => {
+      if (load.closed) throw new PluginStoppedError(load);
+      return fn(...args);
+    };
+  const config = configFor(scope);
   return {
     apiVersion: API_VERSION,
-    config: configFor(scope),
-    store: createStore(scope),
+    config: { get: open(config.get) as BotAPI['config']['get'] },
+    store: closing(createStore(scope), open),
     log: createLogger(path, 'plugin'),
-    signal: newPluginSignal(path),
-    audit: (entry) => audit(scope, entry),
+    signal: load.signal,
+    audit: open((entry) => audit(scope, entry)),
     fluxer,
     prefixFor: (guildId) => coreSettings.prefix(guildId),
     command: (command) => command as unknown as Command,
     createLogger: (name) => createLogger(name, 'plugin'),
-    hasRole,
-    rolesOf: async (user) => [...(await rolesOf(user))].sort(),
-    canActOn,
-    hasStaffFlag,
+    hasRole: open(hasRole),
+    rolesOf: open(async (user) => [...(await rolesOf(user))].sort()),
+    canActOn: open(canActOn),
+    hasStaffFlag: open(hasStaffFlag),
     permissionLabel,
     permissionsIn,
-    inviteUrl: botInviteUrl,
-    resolveLimit,
+    inviteUrl: open(botInviteUrl),
+    resolveLimit: open(resolveLimit),
+  };
+}
+
+/** A store whose every call (and the stores .guild() / .user() narrow to) goes through `open`. */
+function closing(store: Store, open: <A extends unknown[], R>(fn: (...args: A) => R) => (...args: A) => R): Store {
+  return {
+    get: open(store.get) as Store['get'],
+    set: open(store.set),
+    delete: open(store.delete),
+    list: open(store.list) as Store['list'],
+    guild: open((guildId: string) => closing(store.guild(guildId), open)),
+    user: open((userId: string) => closing(store.user(userId), open)),
   };
 }

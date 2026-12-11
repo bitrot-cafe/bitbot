@@ -29,7 +29,18 @@ import { ensureConfigFile, missingText, needsFile, readConfigFile } from './plug
 import { configFileName, defineSettings, forgetSettings, missingSettings } from './settings.js';
 import { checkApiVersion, checkFluxerRange } from './version.js';
 import { safeMode, safeModeReason } from './config.js';
-import { abortAll, abortPlugin, registerPluginDir, runAs, TimeoutError, withTimeout } from './guard.js';
+import {
+  abortAll,
+  abortLoad,
+  closeLoad,
+  newLoad,
+  type PluginLoad,
+  registerPluginDir,
+  removeListeners,
+  runAs,
+  TimeoutError,
+  withTimeout,
+} from './guard.js';
 
 /*
  * Plugin loading: at startup (loadPlugins) and while the bot runs (loadLate). Imports nothing that imports
@@ -124,21 +135,32 @@ export function findDuplicateIds(folders: { path: string; id?: string }[]) {
   return reasons;
 }
 
-type Prepared = Plugin & { folder: PluginFolder; meta: PluginMeta };
+type Prepared = Plugin & { folder: PluginFolder; meta: PluginMeta; load: PluginLoad };
 /** `waiting`: for root to approve its dependencies; `blocked`: for a required setting. Neither is an error. */
 type Outcome = { plugin: Prepared } | { reason: string; waiting?: true; blocked?: 'settings' };
 
 /** Enabled plugins waiting for root to approve their dependencies (asked once connected, see approvals.ts). */
 export const awaitingApproval = new Map<string, { folder: PluginFolder; info: DepsInfo }>();
 
-/** How long (ms) a plugin's import + factory, and its setup, may take; and its stop. An object so tests can shorten them. */
-export const timeouts = { load: 30_000, stop: 2_000 };
+/**
+ * How long (ms) a plugin's import + factory, and its setup, may take; its stop at shutdown (and on a forced
+ * stop); and the grace a soft stop gives it to finish what it's doing. An object so tests can shorten them.
+ */
+export const timeouts = { load: 30_000, stop: 2_000, grace: 30_000 };
 
 /**
- * Plugins whose load timed out this run. Their import and factory may still be running (or have finished):
- * loading them again would call the factory a second time on the same module, so they wait for a restart.
+ * Plugins that can't load again until the bot restarts, and why: a load that timed out (its import and
+ * factory may still be running), a stop that didn't finish (its work may still be running), or files that
+ * changed since it was loaded (the module in memory is the old one).
  */
-const timedOut = new Set<string>();
+const needsRestart = new Map<string, string>();
+
+/** What each plugin loaded in this process was loaded from (package.json and lockfile), to spot changes. */
+const loadedFrom = new Map<string, string>();
+/** How many times plugin `path` was loaded in this process (its module was imported at the first). */
+const loadCount = new Map<string, number>();
+/** Whether plugin `path` has been loaded at least `times` times in this process. */
+export const loadedBefore = (path: string, times = 1) => (loadCount.get(path) ?? 0) >= times;
 
 /**
  * Everything short of registering one plugin: metadata, API check, dependencies (installed if approved),
@@ -147,7 +169,8 @@ const timedOut = new Set<string>();
 async function prepare(folder: PluginFolder): Promise<Outcome> {
   const { path, meta } = folder;
   if (!meta) return { reason: folder.problem ?? 'unreadable package.json' };
-  if (timedOut.has(path)) return { reason: 'took too long to load earlier; restart the bot to try again' };
+  const blocked = needsRestart.get(path);
+  if (blocked) return { reason: `${blocked}; restart the bot to load it` };
   // Checked before import, so an incompatible plugin's code never runs (unless BITBOT_DEBUG=true).
   const check = checkApiVersion(meta.api);
   if (check.status === 'incompatible') {
@@ -163,6 +186,11 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
   // Dependencies: never installed without root's approval of this exact lockfile (deps.ts).
   let deps = await depsState(folder);
   if (deps.state === 'problem') return { reason: deps.problem };
+  // Loaded earlier in this process (then stopped): the module in memory is what runs again. If its
+  // package.json or lockfile changed since, that would be old code under new settings or dependencies.
+  const from = `${JSON.stringify(meta)}\n${deps.state === 'none' ? '' : deps.info.lockHash}`;
+  if (loadedFrom.has(path) && loadedFrom.get(path) !== from)
+    return { reason: 'its package.json or dependencies changed since it was loaded; restart the bot to load the new version' };
   if (deps.state === 'approve' && folder.source === 'local' && autoApproveLocal()) {
     await approve(path, deps.info.lockHash, 'BITBOT_AUTO_INSTALL_LOCAL_DEPS');
     await audit('core', {
@@ -184,8 +212,72 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
       return { reason: `couldn't install its dependencies: ${(error as Error).message}` };
     }
   }
-  // Its config file: created on first load (from package.json; no plugin code runs), then read. A bad value
-  // or malformed file keeps it from loading rather than letting it run on a value it didn't expect.
+  const settings = await declareSettings(meta, path);
+  if (settings.problem) return { reason: settings.problem };
+  // A required setting with no value blocks loading. Its settings stay declared, so !admin config can set
+  // them (from package.json: safe), and `admin plugins start` then loads it.
+  const missing = missingMessage(meta);
+  if (missing)
+    return { reason: `${missing}${settings.unwritable && needsFile(meta) ? ` (${settings.unwritable})` : ''}`, blocked: 'settings' };
+  // Its code runs from here on, as this plugin (guard.ts): what it starts and breaks is blamed on it.
+  registerPluginDir(folder.dir, path);
+  // Stack frames name the real path: a symlinked folder is registered under both.
+  const real = await realpath(folder.dir).catch(() => folder.dir);
+  if (real !== folder.dir) registerPluginDir(real, path);
+  const plog = createLogger(path, 'plugin');
+  // This load: its signal, listeners and commands (guard.ts). A failure below closes it.
+  const load = newLoad(path);
+  let run: Promise<Plugin> | undefined;
+  try {
+    run = runAs(load, async () => {
+      // Imported once per process: a plugin started again after a stop runs its factory on the same module.
+      const factory: PluginFactory = (await import(pathToFileURL(join(folder.dir, 'index.ts')).href)).default;
+      if (typeof factory !== 'function') throw new Error('index.ts must default-export a function: (bot) => plugin');
+      return asPlugin(await factory(botApiFor(path, meta.id, load)));
+    });
+    // Not covering the dependency install above: npm can legitimately take longer. A load that times out
+    // can't be cancelled; its late result is dropped here, and its code runs until the next restart.
+    const plugin = await withTimeout(run, timeouts.load, 'loading');
+    const bad = badCommandNames(plugin.commands);
+    const badOpts = bad.length ? [] : badOptions(plugin.commands);
+    if (bad.length || badOpts.length) {
+      closeLoad(load, "it wasn't loaded");
+      forgetSettings(meta.id);
+      return {
+        reason: bad.length
+          ? `command names and aliases must be one lower-case word, each used once: ${bad.join(', ')}`
+          : `its command options are declared wrong: ${badOpts.join('; ')}`,
+      };
+    }
+    loadedFrom.set(path, from);
+    loadCount.set(path, (loadCount.get(path) ?? 0) + 1);
+    return { plugin: { ...plugin, folder, meta, load } };
+  } catch (error) {
+    if (error instanceof TimeoutError) {
+      needsRestart.set(path, 'it took too long to load earlier');
+      closeLoad(load, 'its load took too long');
+      plog.error(`Not loaded: ${error.message}. Its code may keep running until the bot restarts`);
+      // The race already handled the promise: without this, a failure after the timeout leaves no trace.
+      run?.catch((late) => plog.error('Loading failed after the bot stopped waiting', late));
+      // Its settings stay declared: its code may still be running, and reading them.
+      return { reason: `took too long to load (over ${timeouts.load / 1000}s)` };
+    }
+    // Its factory may have started something before failing.
+    loadedFrom.set(path, from); // imported: starting it again would reuse this module
+    closeLoad(load, "it wasn't loaded");
+    forgetSettings(meta.id);
+    plog.error('Failed to load plugin', error);
+    return { reason: `failed to load: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
+/**
+ * Declare a plugin's settings from its package.json and config file; no plugin code runs. The file is
+ * created on first load, then read. A bad value or malformed file is a `problem` that keeps it from loading,
+ * rather than letting it run on a value it didn't expect. Also used for a plugin stopped at startup, so its
+ * settings can be changed before it's started.
+ */
+async function declareSettings(meta: PluginMeta, path: string): Promise<{ problem?: string; unwritable: string | null }> {
   const plog = createLogger(path, 'plugin');
   const generated = await ensureConfigFile(meta);
   const unwritable = generated.unwritable;
@@ -196,60 +288,14 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
     );
   const file = await readConfigFile(meta);
   for (const warning of file.warnings) plog.warn(warning);
-  if (file.problems.length) return { reason: file.problems.join('; ') };
+  if (file.problems.length) return { problem: file.problems.join('; '), unwritable };
   // Declared before the plugin runs, so its factory can read them.
   const problems = defineSettings(meta.id, meta.config ?? {}, { file: file.values, oneOf: meta.requireOneOf });
   if (problems.length) {
     forgetSettings(meta.id);
-    return { reason: `invalid settings: ${problems.join('; ')}` };
+    return { problem: `invalid settings: ${problems.join('; ')}`, unwritable };
   }
-  // A required setting with no value blocks loading. Its settings stay declared, so !admin config can set
-  // them (from package.json: safe), and `admin plugins start` then loads it.
-  const missing = missingMessage(meta);
-  if (missing) return { reason: `${missing}${unwritable && needsFile(meta) ? ` (${unwritable})` : ''}`, blocked: 'settings' };
-  // Its code runs from here on, as this plugin (guard.ts): what it starts and breaks is blamed on it.
-  registerPluginDir(folder.dir, path);
-  // Stack frames name the real path: a symlinked folder is registered under both.
-  const real = await realpath(folder.dir).catch(() => folder.dir);
-  if (real !== folder.dir) registerPluginDir(real, path);
-  let run: Promise<Plugin> | undefined;
-  try {
-    run = runAs(path, async () => {
-      const factory: PluginFactory = (await import(pathToFileURL(join(folder.dir, 'index.ts')).href)).default;
-      if (typeof factory !== 'function') throw new Error('index.ts must default-export a function: (bot) => plugin');
-      return asPlugin(await factory(botApiFor(path, meta.id)));
-    });
-    // Not covering the dependency install above: npm can legitimately take longer. A load that times out
-    // can't be cancelled; its late result is dropped here, and its code runs until the next restart.
-    const plugin = await withTimeout(run, timeouts.load, 'loading');
-    const bad = badCommandNames(plugin.commands);
-    const badOpts = bad.length ? [] : badOptions(plugin.commands);
-    if (bad.length || badOpts.length) {
-      abortPlugin(path, "it wasn't loaded");
-      forgetSettings(meta.id);
-      return {
-        reason: bad.length
-          ? `command names and aliases must be one lower-case word, each used once: ${bad.join(', ')}`
-          : `its command options are declared wrong: ${badOpts.join('; ')}`,
-      };
-    }
-    return { plugin: { ...plugin, folder, meta } };
-  } catch (error) {
-    if (error instanceof TimeoutError) {
-      timedOut.add(path);
-      abortPlugin(path, 'its load took too long');
-      plog.error(`Not loaded: ${error.message}. Its code may keep running until the bot restarts`);
-      // The race already handled the promise: without this, a failure after the timeout leaves no trace.
-      run?.catch((late) => plog.error('Loading failed after the bot stopped waiting', late));
-      // Its settings stay declared: its code may still be running, and reading them.
-      return { reason: `took too long to load (over ${timeouts.load / 1000}s)` };
-    }
-    // Its factory may have started something before failing.
-    abortPlugin(path, "it wasn't loaded");
-    forgetSettings(meta.id);
-    plog.error('Failed to load plugin', error);
-    return { reason: `failed to load: ${error instanceof Error ? error.message : String(error)}` };
-  }
+  return { unwritable };
 }
 
 /**
@@ -265,13 +311,14 @@ export function missingMessage(meta: PluginMeta) {
  * The bot's copy of a plugin's command tree, each level labelled as the plugin's. Fields the bot works out
  * (BotCommand) are dropped from what the plugin wrote: only the bot sets them.
  */
-function adopt(command: Command, path: string): BotCommand {
-  const { origin: _o, requiredRoles: _r, ...own } = command as BotCommand;
+function adopt(command: Command, path: string, load: PluginLoad): BotCommand {
+  const { origin: _o, requiredRoles: _r, load: _l, ...own } = command as BotCommand;
   return {
     ...own,
     origin: path,
+    load,
     ...(command.options ? { options: command.options.map((o) => ({ ...o, ...(o.choices ? { choices: [...o.choices] } : {}) })) } : {}),
-    ...(command.subcommands ? { subcommands: command.subcommands.map((c) => adopt(c, path)) } : {}),
+    ...(command.subcommands ? { subcommands: command.subcommands.map((c) => adopt(c, path, load)) } : {}),
   };
 }
 
@@ -282,7 +329,7 @@ function register({ folder, meta, ...prepared }: Prepared) {
   const plugin = {
     ...prepared,
     commands: prepared.commands.map((c) =>
-      adopt(c.cooldown === undefined && meta.cooldown !== undefined ? { ...c, cooldown: meta.cooldown } : c, path),
+      adopt(c.cooldown === undefined && meta.cooldown !== undefined ? { ...c, cooldown: meta.cooldown } : c, path, prepared.load),
     ),
   };
   for (const command of plugin.commands) {
@@ -353,7 +400,13 @@ export async function loadPlugins() {
   for (const path of enabled.keys()) {
     if (stopped(path)) {
       log.info(`Not loading ${path}: it's stopped`);
-      disabledPlugins.push({ path, title: folders.find((f) => f.path === path)?.title, reason: STOPPED });
+      const folder = folders.find((f) => f.path === path);
+      disabledPlugins.push({ path, title: folder?.title, reason: STOPPED });
+      // Its settings, so they can be changed while it's stopped (often why it was stopped).
+      if (folder?.meta) {
+        const { problem } = await declareSettings(folder.meta, path);
+        if (problem) createLogger(path, 'plugin').warn(`Its settings can't be read while it's stopped: ${problem}`);
+      }
     } else if (!folders.some((f) => f.path === path)) off(path, 'enabled, but not found (removed from disk?)');
   }
   const toLoad = folders.filter((f) => enabled.has(f.path) && !stopped(f.path));
@@ -386,7 +439,7 @@ export async function loadPlugins() {
   for (const c of candidates) {
     const clash = clashes.get(c.folder.path);
     if (clash) {
-      abortPlugin(c.folder.path, "it wasn't loaded");
+      closeLoad(c.load, "it wasn't loaded");
       forgetSettings(c.meta.id);
       off(c.folder.path, `${clash}. Disable one of them, or set BITBOT_DEBUG=true to load the first`, c.meta.title);
     } else register(c);
@@ -411,13 +464,13 @@ const inFlight = new Map<string, Promise<LateFailure | null>>();
 
 /**
  * Load one enabled plugin while the bot runs (after its dependencies were approved, or on enable), and run
- * its setup. Loading late is safe; unloading isn't, which is why disabling restarts. Returns why it didn't
- * load, or null. Two calls for the same plugin at once share one load (no two installs in one folder).
+ * its setup. Returns why it didn't load, or null. Two calls for the same plugin at once share one load (no
+ * two installs in one folder), and a load waits for a stop of the same plugin in progress (serial).
  */
 export function loadLate(folder: PluginFolder, client: Client): Promise<LateFailure | null> {
   const running = inFlight.get(folder.path);
   if (running) return running;
-  const load = doLoadLate(folder, client).finally(() => inFlight.delete(folder.path));
+  const load = serial(folder.path, () => doLoadLate(folder, client)).finally(() => inFlight.delete(folder.path));
   inFlight.set(folder.path, load);
   return load;
 }
@@ -448,7 +501,7 @@ async function doLoadLate(folder: PluginFolder, client: Client): Promise<LateFai
     ? undefined
     : findClashes([{ path: folder.path, commands: outcome.plugin.commands }], registeredPaths()).get(folder.path);
   if (clash) {
-    abortPlugin(folder.path, "it wasn't loaded");
+    closeLoad(outcome.plugin.load, "it wasn't loaded");
     forgetSettings(outcome.plugin.meta.id);
     return failed({ reason: clash.replace('is a core command', 'already exists'), refused: true });
   }
@@ -460,9 +513,105 @@ async function doLoadLate(folder: PluginFolder, client: Client): Promise<LateFai
   return null;
 }
 
+/** Loads and stops of one plugin, one at a time (path -> the last one queued). */
+const queues = new Map<string, Promise<unknown>>();
+function serial<T>(path: string, work: () => Promise<T>): Promise<T> {
+  const next = (queues.get(path) ?? Promise.resolve()).then(work, work);
+  const tail = next.then(
+    () => {},
+    () => {},
+  );
+  queues.set(path, tail);
+  void tail.then(() => queues.get(path) === tail && queues.delete(path));
+  return next;
+}
+
+/** How a stop went. `loaded`: it was running. `problem`: it didn't finish cleanly (it now needs a restart to start). */
+export type Unloaded = { loaded: boolean; problem?: string };
+
+/**
+ * Soft stop: take a loaded plugin out of the running bot without a restart. Cooperative: the core cuts off
+ * what passes through it, then asks the plugin to end the rest.
+ * 1. No new work: its commands are unregistered and its client listeners taken off.
+ * 2. Finish up: wait for its running commands and its `stop` hook, up to `timeouts.grace`. Its signal is
+ *    not aborted yet, so a job under way can finish. With `force`: the signal aborts at once and the hook
+ *    gets `timeouts.stop`.
+ * 3. Over: its signal aborts and its `bot` object closes (leftover code gets PluginStoppedError).
+ * If step 2 doesn't finish (out of time, or the hook threw), its work may still be running: it can't start
+ * again until the bot restarts. `stoppedReason`: what list and info show for it (none when it was disabled).
+ * Store the stopped/disabled mark first, so a crash during the wait doesn't bring it back.
+ */
+export function unloadPlugin(path: string, { force = false, stoppedReason }: { force?: boolean; stoppedReason?: string } = {}) {
+  return serial(path, () => doUnload(path, force, stoppedReason));
+}
+
+async function doUnload(path: string, force: boolean, stoppedReason: string | undefined): Promise<Unloaded> {
+  const i = plugins.findIndex((p) => p.path === path);
+  if (i < 0) return { loaded: false };
+  const p = plugins[i]!;
+  const { load } = p;
+  const plog = createLogger(path, 'plugin');
+  load.stopping = true;
+  unregister(p);
+  removeListeners(load);
+  if (force) abortLoad(load, 'the plugin was stopped');
+  const budget = force ? timeouts.stop : timeouts.grace;
+  let failed: unknown;
+  const stop = p.stop;
+  const hook = stop
+    ? runAs(load, async () => stop()).catch((error) => {
+        failed = error;
+      })
+    : Promise.resolve();
+  let problem: string | undefined;
+  try {
+    await withTimeout(Promise.all([load.settled(), hook]), budget, 'stopping');
+  } catch {
+    problem = `it didn't finish within ${budget / 1000}s`;
+  }
+  if (failed !== undefined) {
+    plog.error('Stop failed', failed);
+    problem ??= `its stop hook failed: ${failed instanceof Error ? failed.message : String(failed)}`;
+  }
+  closeLoad(load, 'the plugin was stopped');
+  plugins.splice(plugins.indexOf(p), 1);
+  if (stoppedReason) {
+    const entry = { path, title: p.meta.title, reason: stoppedReason };
+    const at = disabledPlugins.findIndex((d) => d.path === path);
+    if (at >= 0) disabledPlugins[at] = entry;
+    else disabledPlugins.push(entry);
+  }
+  if (problem) {
+    needsRestart.set(path, `it didn't stop cleanly (${problem})`);
+    plog.warn(`Stopped, but not cleanly: ${problem}. Its work may still be running; it can't start again until the bot restarts`);
+  } else plog.info('Stopped');
+  return { loaded: true, ...(problem ? { problem } : {}) };
+}
+
+/** A disabled plugin is gone from the lists, the approval queue and settings (unload it first). */
+export function forgetPlugin(path: string, id: string | undefined) {
+  const at = disabledPlugins.findIndex((d) => d.path === path);
+  if (at >= 0) disabledPlugins.splice(at, 1);
+  awaitingApproval.delete(path);
+  if (id && !plugins.some((p) => p.meta.id === id)) forgetSettings(id);
+}
+
+/** Take a plugin's commands out of the registry (top-level, and mounted under !admin / !root). */
+function unregister(p: LoadedPlugin) {
+  for (const command of p.commands) {
+    const mounted = !!command.requiredRole && MOUNTED_ROLES.has(command.requiredRole);
+    const group = mounted ? mounts[command.requiredRole!] : undefined;
+    if (group?.subcommands) {
+      const at = group.subcommands.indexOf(command);
+      if (at >= 0) group.subcommands.splice(at, 1);
+    } else if (commands.get(command.name) === command) commands.delete(command.name);
+  }
+}
+
 /** Run each plugin's setup hook. Call once, after the first Ready. One plugin failing doesn't stop the others. */
 export async function startPlugins(client: Client) {
-  for (const p of plugins) await runSetup(p, client);
+  // A copy: a stop while a setup is awaited takes its plugin out of the live list, which would skip the next.
+  for (const p of [...plugins]) if (!p.load.stopping) await runSetup(p, client);
 }
 
 /** Plugins whose setup ran (a late load during startPlugins' loop would otherwise run twice). */
@@ -474,7 +623,7 @@ async function runSetup(p: LoadedPlugin, client: Client) {
   if (!p.setup) return;
   const setup = p.setup;
   const plog = createLogger(p.path, 'plugin');
-  const run = runAs(p.path, async () => setup({ client }));
+  const run = runAs(p.load, async () => setup({ client }));
   try {
     await withTimeout(run, timeouts.load, 'setup');
   } catch (error) {
@@ -499,7 +648,7 @@ export async function stopPlugins() {
       if (!stop) return;
       try {
         await withTimeout(
-          runAs(p.path, async () => stop()),
+          runAs(p.load, async () => stop()),
           timeouts.stop,
           'stop',
         );

@@ -529,10 +529,13 @@ export async function disablePlugin(path: string): Promise<boolean> {
   return true;
 }
 
-/** Delete a repo's clone and forget it, with its plugins' allowlist entries and approvals. Their data is kept. */
-export async function removeRepo(name: string) {
+/**
+ * Forget a repo, with its plugins' allowlist entries and approvals (their data is kept), then delete its
+ * clone. The database first: `beforeDelete` (stopping its plugins) runs between the two, and a crash during
+ * it leaves the repo forgotten rather than its plugins enabled.
+ */
+export async function removeRepo(name: string, beforeDelete: (enabled: string[]) => Promise<void> = async () => {}) {
   if (!(await repoRows()).some((r) => r.name === name)) throw new Error(`no managed repo called ${code(name)}`);
-  await rm(repoDir(name), { recursive: true, force: true });
   const paths = [...(await enabledPaths())].filter((p) => inRepo(p, name));
   await db()
     .transaction()
@@ -543,6 +546,8 @@ export async function removeRepo(name: string) {
       const approved = (await tx.selectFrom('plugin_approvals').select('path').execute()).map((r) => r.path).filter((p) => inRepo(p, name));
       if (approved.length) await tx.deleteFrom('plugin_approvals').where('path', 'in', approved).execute();
     });
+  await beforeDelete(paths);
+  await rm(repoDir(name), { recursive: true, force: true });
 }
 
 export type PendingUpdate = {

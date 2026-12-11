@@ -107,7 +107,7 @@ test('stop: a plugin that isn’t loaded is marked stopped without a restart; st
   await enablePlugin(folder, 'root (1)');
   const { ctx, replies } = ctxFor(ADMIN, { plugin: 'beta' });
   await sub(adminGroup, 'plugins', 'stop')(ctx);
-  assert.match(replies.pop()!, /wasn't running, so nothing restarts/);
+  assert.match(replies.pop()!, /it wasn't running\. It won't load until/);
   assert.equal((await stoppedPlugins()).get('local/beta')?.by, `admin (${ADMIN})`);
   await sub(adminGroup, 'plugins', 'stop')(ctx);
   assert.match(replies.pop()!, /already stopped/);
@@ -137,17 +137,24 @@ test('start: refuses a plugin that isn’t enabled; loads an enabled one that is
   assert.match(replies.pop()!, /already running/);
 });
 
-test('stop: a loaded plugin asks first, then marks it stopped and restarts', async () => {
+test('stop: a loaded plugin asks first, then is stopped in place (no restart); start loads it again', async () => {
   const folder = await plugin('gamma');
   await enablePlugin(folder, 'root (1)');
-  const { ctx: start } = ctxFor(ADMIN, { plugin: 'gamma' });
+  const { ctx: start, replies: started } = ctxFor(ADMIN, { plugin: 'gamma' });
   await sub(adminGroup, 'plugins', 'start')(start);
   const { ctx, replies } = ctxFor(ADMIN, { plugin: 'gamma' });
   await sub(adminGroup, 'plugins', 'stop')(ctx);
-  assert.match(replies[0]!, /Stop `local\/gamma`\? The bot restarts without it/);
-  assert.match(replies.at(-1)!, /Stopped `local\/gamma`\. Restarting/);
+  assert.match(replies[0]!, /Stop `local\/gamma` in every guild until it's started again\?/);
+  assert.match(replies.at(-2)!, /waiting up to 30s/);
+  assert.equal(replies.at(-1), 'Stopped `local/gamma`.');
   assert.ok((await stoppedPlugins()).has('local/gamma'));
-  assert.deepEqual(restarts, ['plugin local/gamma stopped']);
+  assert.ok(!plugins.some((p) => p.path === 'local/gamma'));
+  assert.equal(disabledPlugins.find((d) => d.path === 'local/gamma')?.reason, STOPPED);
+  assert.deepEqual(restarts, []);
+  // Started again: its factory runs again on the module in memory (a local plugin is told about code changes).
+  await sub(adminGroup, 'plugins', 'start')(start);
+  assert.match(started.pop()!, /Started `local\/gamma`.*Code changes since the bot started need a restart/);
+  assert.ok(plugins.some((p) => p.path === 'local/gamma'));
 });
 
 test('stop: root protecting the plugin while the prompt waits stops nothing', async () => {
@@ -180,6 +187,21 @@ test('disable clears stopped; enabling again starts fresh', async () => {
   assert.ok(!(await setStopped('local/nothing', 'admin (2)')), "a plugin that isn't enabled can't be stopped");
 });
 
+test('root disable stops a running plugin in place (no restart) and forgets it; --force is accepted', async () => {
+  const folder = await plugin('zeta');
+  await enablePlugin(folder, 'root (1)');
+  const { ctx: start } = ctxFor(ADMIN, { plugin: 'zeta' });
+  await sub(adminGroup, 'plugins', 'start')(start);
+  const { ctx, replies } = ctxFor(ROOT, { plugin: 'zeta', force: true });
+  await sub(rootGroup, 'plugins', 'disable')(ctx);
+  assert.match(replies[0]!, /Disable `local\/zeta`\? It stops in every guild at once \(\*\*--force\*\*\)/);
+  assert.equal(replies.at(-1), 'Disabled `local/zeta`.');
+  assert.ok(!plugins.some((p) => p.path === 'local/zeta'));
+  assert.ok(!disabledPlugins.some((d) => d.path === 'local/zeta'));
+  assert.ok(!(await enabledPaths()).has('local/zeta'));
+  assert.ok(!restarts.some((r) => r.includes('zeta')));
+});
+
 test('start still waits for dependencies root hasn’t approved', async () => {
   const folder = await plugin('eps', {});
   const dir = join(root, 'local', 'eps');
@@ -207,7 +229,7 @@ test('start still waits for dependencies root hasn’t approved', async () => {
 
   // Stopped while its approval prompt waits; a root's ✅ on that old prompt approves, but doesn't load it.
   await sub(adminGroup, 'plugins', 'stop')(ctx);
-  assert.match(replies.pop()!, /wasn't running, so nothing restarts/);
+  assert.match(replies.pop()!, /it wasn't running\. It won't load until/);
   const deps = await depsState(await findPlugin('local/eps'));
   assert.equal(deps.state, 'approve');
   const failed = await approveAndLoad(
@@ -348,4 +370,27 @@ test('root stopping a protected plugin is told it is protected', async () => {
   await sub(adminGroup, 'plugins', 'stop')(ctx);
   assert.match(replies[0]!, /⚠️ 🛡️ \*\*`kappa` is protected\.\*\* Once it's stopped, \*\*only bot root can start it again\*\*/);
   assert.ok((await stoppedPlugins()).has('local/kappa'));
+});
+
+test('stop, disable and remove parse with and without --force (through the option parser)', async () => {
+  const { parseOptions, resolveOptions } = await import('../src/options.js');
+  const find = (group: typeof adminGroup, ...names: string[]) => {
+    let c = group;
+    for (const n of names) c = c.subcommands!.find((s) => s.name === n)!;
+    return c;
+  };
+  for (const [command, arg] of [
+    [find(adminGroup, 'plugins', 'stop'), 'whoami'],
+    [find(rootGroup, 'plugins', 'disable'), 'whoami'],
+    [find(rootGroup, 'plugins', 'remove'), 'some-repo'],
+  ] as const) {
+    const plain = parseOptions(command.options!, arg);
+    assert.ok(plain.ok, `${command.name}: ${JSON.stringify(plain)}`);
+    const values = await resolveOptions(command.options!, plain.raw, {} as never);
+    assert.ok(values.ok && values.values.force === undefined, `${command.name}: ${JSON.stringify(values)}`);
+    const forced = parseOptions(command.options!, `${arg} --force`);
+    assert.ok(forced.ok && forced.raw.get('force') === true, `${command.name} --force: ${JSON.stringify(forced)}`);
+    const forcedValues = await resolveOptions(command.options!, forced.raw, {} as never);
+    assert.ok(forcedValues.ok && forcedValues.values.force === true);
+  }
 });

@@ -1,8 +1,7 @@
 import { EmbedBuilder } from '@fluxerjs/core';
 import { recorder, who } from './admin-util.js';
 import { confirm } from './confirm.js';
-import { restart } from './lifecycle.js';
-import { loadLate, STOPPED } from './loader.js';
+import { loadedBefore, loadLate, STOPPED, timeouts, unloadPlugin } from './loader.js';
 import { coreSettings } from './core-settings.js';
 import { createLogger } from './logger.js';
 import type { Command, CommandContext } from './plugin.js';
@@ -22,8 +21,9 @@ import { clip, code, plain } from './text.js';
 
 /*
  * Plugin operations (0.6.3). Root decides what code may run (enable, disable, protect); admins operate it:
- * `!admin plugins` lists the enabled plugins, `start` loads one that isn't loaded, `stop` restarts the bot
- * without it until it's started again. A protected plugin is root's to start, stop and configure.
+ * `!admin plugins` lists the enabled plugins, `start` loads one that isn't loaded, `stop` takes it out of the
+ * running bot (soft stop, loader.ts) until it's started again. A protected plugin is root's to start, stop
+ * and configure.
  */
 
 const log = createLogger('admin');
@@ -163,6 +163,8 @@ const start: Command = {
     const refusal = await protectionRefusal(ctx.user, idOf(found), 'start or stop it');
     if (refusal) return ctx.reply(`Can't start it: ${refusal}.`);
     const stopped = (await stoppedPlugins()).get(path);
+    if (plugins.find((p) => p.path === path)?.load.stopping)
+      return ctx.reply(`\`${path}\` is being stopped; start it again once that's done.`);
     if (plugins.some((p) => p.path === path)) {
       // Marked stopped while still loaded (its restart didn't happen): starting just clears the mark.
       if (stopped) {
@@ -188,19 +190,26 @@ const start: Command = {
         `${stopped ? `\`${path}\` isn't stopped anymore, but it` : `\`${path}\``} didn't load: ${failed.reason}${failed.waiting || failed.blocked ? '' : '.'}`,
       );
     }
-    return ctx.reply(`Started \`${path}\`. \`${ctx.prefix}help ${found.id}\` shows its commands.`);
+    // Started again in this process: the module in memory ran, so edits to its code need a restart.
+    const old = found.source === 'local' && loadedBefore(path, 2) ? ' (Code changes since the bot started need a restart.)' : '';
+    return ctx.reply(`Started \`${path}\`. \`${ctx.prefix}help ${found.id}\` shows its commands.${old}`);
   },
 };
 
 const stop: Command = {
   name: 'stop',
-  description: 'Stop a running plugin until someone starts it again: the bot restarts without it (in every guild).',
-  options: [{ name: 'plugin', type: 'string', description: 'The plugin (id, folder name or path)' }],
+  description:
+    'Stop a running plugin (in every guild) until someone starts it again. It gets 30s to finish what it is doing; --force cuts it off at once.',
+  options: [
+    { name: 'plugin', type: 'string', description: 'The plugin (id, folder name or path)' },
+    { name: 'force', type: 'bool', required: false, description: "Don't wait for it to finish (for a misbehaving plugin)" },
+  ],
   botPermissions: ['AddReactions'],
   run: async (ctx) => {
     const found = await enabledPlugin(ctx, ctx.options.plugin as string);
     if (typeof found === 'string') return ctx.reply(`Can't stop it: ${found}`);
     const { path } = found;
+    const force = ctx.options.force === true;
     const refusal = await protectionRefusal(ctx.user, idOf(found), 'start or stop it');
     if (refusal) return ctx.reply(`Can't stop it: ${refusal}.`);
     const loaded = plugins.some((p) => p.path === path);
@@ -212,30 +221,38 @@ const stop: Command = {
         : '';
     if (!loaded) {
       if (already) return ctx.reply(`\`${path}\` is already stopped.`);
-      // Nothing is running: no restart, it just won't load at the next start.
+      // Nothing is running: it just won't load at the next start.
       await setStopped(path, who(ctx));
-      await record(ctx, 'plugin.stop', path, { restart: false });
+      await record(ctx, 'plugin.stop', path, { loaded: false });
       log.notice(`Plugin ${path} stopped by ${who(ctx)} (it wasn't running)`);
       return ctx.reply(
-        `Stopped \`${path}\`; it wasn't running, so nothing restarts. It won't load until \`${ctx.prefix}admin plugins start ${path}\`.${shield}`,
+        `Stopped \`${path}\`; it wasn't running. It won't load until \`${ctx.prefix}admin plugins start ${path}\`.${shield}`,
       );
     }
-    // A loaded plugin can't be unloaded: stopping it restarts the bot, in every guild.
     const { ok, prompt } = await confirm(
       ctx,
-      `Stop \`${path}\`? The bot restarts without it, for every guild, until it's started again.${shield}`,
+      `Stop \`${path}\` in every guild until it's started again?${force ? " **--force**: it's cut off at once, without finishing what it's doing." : ''}${shield}`,
     );
     if (!ok) return prompt.edit({ content: 'Cancelled.' });
     // Root may have protected it while the prompt waited.
     const late = await protectionRefusal(ctx.user, idOf(found), 'start or stop it');
     if (late) return prompt.edit({ content: `Not stopped: ${late}.` });
+    // The mark first: if the bot dies while it winds down, it comes back without it.
     if (!(await setStopped(path, who(ctx)))) return prompt.edit({ content: `\`${path}\` isn't enabled anymore.` });
-    await record(ctx, 'plugin.stop', path, { restart: true });
-    log.notice(`Plugin ${path} stopped by ${who(ctx)}`);
-    await prompt.edit({ content: `Stopped \`${path}\`. Restarting…` });
-    await restart(`plugin ${path} stopped`);
+    await record(ctx, 'plugin.stop', path, { loaded: true, ...(force ? { force } : {}) });
+    log.notice(`Plugin ${path} stopped by ${who(ctx)}${force ? ' (--force)' : ''}`);
+    if (!force)
+      await prompt.edit({ content: `Stopping \`${path}\`: waiting up to ${timeouts.grace / 1000}s for it to finish what it's doing…` });
+    const { problem } = await unloadPlugin(path, { force, stoppedReason: STOPPED });
+    return prompt.edit({ content: stoppedText(path, problem, ctx.prefix) });
   },
 };
+
+/** The reply after a stop (or disable): whether it ended cleanly, and what that means for starting it again. */
+export function stoppedText(path: string, problem: string | undefined, prefix: string, what = 'Stopped') {
+  if (!problem) return `${what} \`${path}\`.`;
+  return `${what} \`${path}\`, but not cleanly: ${problem}. Its work may still be running, so it can't start again until the bot restarts (\`${prefix}root restart\`).`;
+}
 
 /** `!admin plugins`: the list, and start/stop. */
 export const pluginsGroup: Command = {

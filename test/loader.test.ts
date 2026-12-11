@@ -129,7 +129,7 @@ test('timeouts: a slow load is refused (until restart), a slow setup is not wait
     assert.equal(disabledPlugins.find((d) => d.path === 'local/slowload')?.reason, failed?.reason);
     assert.ok(!plugins.some((p) => p.path === 'local/slowload'));
     // Enabling it again would run its factory a second time: refused until a restart.
-    assert.match((await loadLate(slow, client))?.reason ?? '', /restart the bot to try again/);
+    assert.match((await loadLate(slow, client))?.reason ?? '', /took too long to load earlier; restart the bot to load it/);
 
     const hang = await plugin('slowsetup', 'slowsetup', `export default () => ({ commands: [], setup: () => ${lateFail('setup')} });\n`);
     const started = Date.now();

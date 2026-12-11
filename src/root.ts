@@ -2,11 +2,11 @@ import { EmbedBuilder } from '@fluxerjs/core';
 import { recorder, sourceLabel, who } from './admin-util.js';
 import { clip, code, fitMessage, oneLine, PROMPT_MAX } from './text.js';
 import { approveAndLoad, refusedNote } from './approvals.js';
-import { loadLate } from './loader.js';
+import { forgetPlugin, loadLate, STOPPED, timeouts, unloadPlugin } from './loader.js';
 import { confirm } from './confirm.js';
 import { chunk, paginate } from './paginate.js';
 import { approve, depsState, describeDeps, isApproved } from './deps.js';
-import { stateOf } from './operate.js';
+import { stateOf, stoppedText } from './operate.js';
 import { settingsChange } from './plugin-config.js';
 import { safeMode, safeModeReason } from './config.js';
 import { coreSettings } from './core-settings.js';
@@ -16,7 +16,6 @@ import { createLogger, isDebug, setDebug } from './logger.js';
 import { permissionLabel } from './permissions.js';
 import type { Command } from './plugin.js';
 import { disabledPlugins, leaves, plugins, type Module } from './registry.js';
-import { STOPPED } from './loader.js';
 import {
   abortAdd,
   applyUpdates,
@@ -435,34 +434,48 @@ const approveCmd: Command = {
 
 const disable: Command = {
   name: 'disable',
-  description: 'Opt a plugin out (it stays available, its data is kept), then restart without it.',
-  usage: '<plugin>',
+  description:
+    'Opt a plugin out (it stays available, its data is kept). A running one gets 30s to finish what it is doing; --force cuts it off at once.',
+  options: [
+    { name: 'plugin', type: 'string', description: 'The plugin (id, folder name or path)' },
+    { name: 'force', type: 'bool', required: false, description: "Don't wait for it to finish (for a misbehaving plugin)" },
+  ],
   botPermissions: ['AddReactions'],
   run: async (ctx) => {
-    const [query] = ctx.args;
-    if (!query) return ctx.usage();
+    const query = ctx.options.plugin as string;
+    const force = ctx.options.force === true;
     // By path even when it's gone from disk (an enabled plugin whose folder was deleted).
     const enabled = await enabledPaths();
     let path = enabled.has(query) ? query : undefined;
+    let id: string | undefined;
     if (!path) {
       try {
-        path = (await findPlugin(query, undefined, ctx.prefix)).path;
+        ({ path, id } = await findPlugin(query, undefined, ctx.prefix));
       } catch (error) {
         return ctx.reply(`Can't disable it: ${(error as Error).message}`);
       }
     }
     if (!enabled.has(path)) return ctx.reply(`${code(path)} isn't enabled.`);
-    const { ok, prompt } = await confirm(ctx, `Disable \`${path}\` and restart without it?`);
+    const loaded = plugins.find((p) => p.path === path);
+    id ??= loaded?.meta.id;
+    const { ok, prompt } = await confirm(
+      ctx,
+      `Disable \`${path}\`?${loaded ? ` It stops in every guild${force ? ' at once (**--force**)' : `, with up to ${timeouts.grace / 1000}s to finish what it's doing`}.` : ''}`,
+    );
     if (!ok) return prompt.edit({ content: 'Cancelled.' });
+    // The database first: if the bot dies while it winds down, it comes back without it.
     try {
       if (!(await disablePlugin(path))) return prompt.edit({ content: `${code(path)} isn't enabled anymore.` });
     } catch (error) {
       return prompt.edit({ content: `Couldn't disable it: ${(error as Error).message}` });
     }
-    log.notice(`Plugin ${path} disabled by ${who(ctx)}`);
-    await record(ctx, 'plugin.disable', path);
-    await prompt.edit({ content: `Disabled \`${path}\`. Restarting…` });
-    await restart(`plugin ${path} disabled`);
+    log.notice(`Plugin ${path} disabled by ${who(ctx)}${force ? ' (--force)' : ''}`);
+    await record(ctx, 'plugin.disable', path, force ? { force } : undefined);
+    if (loaded && !force)
+      await prompt.edit({ content: `Disabling \`${path}\`: waiting up to ${timeouts.grace / 1000}s for it to finish…` });
+    const { problem } = await unloadPlugin(path, { force });
+    forgetPlugin(path, id);
+    await prompt.edit({ content: stoppedText(path, problem, ctx.prefix, 'Disabled') });
   },
 };
 
@@ -504,24 +517,45 @@ function protection(on: boolean): Command {
 
 const remove: Command = {
   name: 'remove',
-  description: 'Delete a plugin repo (its plugins are disabled; their data is kept) and restart without it.',
-  usage: '<repo>',
+  description:
+    'Delete a plugin repo; its plugins are disabled (their data is kept). Running ones get 30s to finish; --force cuts them off at once.',
+  options: [
+    { name: 'repo', type: 'string', description: `The repo's name (see root plugins repos)` },
+    { name: 'force', type: 'bool', required: false, description: "Don't wait for its plugins to finish" },
+  ],
   botPermissions: ['AddReactions'],
   run: async (ctx) => {
-    const [name] = ctx.args;
-    if (!name) return ctx.usage(`See \`${ctx.prefix}root plugins repos\`.`);
+    const name = ctx.options.repo as string;
+    const force = ctx.options.force === true;
     const repo = (await listRepos()).find((r) => r.name === name);
-    if (!repo) return ctx.reply(`No managed repo called ${code(name)}.`);
+    if (!repo) return ctx.reply(`No managed repo called ${code(name)}. See \`${ctx.prefix}root plugins repos\`.`);
     const { ok, prompt } = await confirm(
       ctx,
-      `Remove **${name}** and its plugins (${repo.plugins.map((p) => `\`${p.path}\``).join(', ') || 'none'}), then restart?`,
+      `Remove **${name}** and its plugins (${repo.plugins.map((p) => `\`${p.path}\``).join(', ') || 'none'})?${force ? ' Running ones are cut off at once (**--force**).' : ''}`,
     );
     if (!ok) return prompt.edit({ content: 'Cancelled.' });
-    await removeRepo(name);
-    log.notice(`Plugin repo ${name} removed by ${who(ctx)}`);
-    await record(ctx, 'repo.remove', name);
-    await prompt.edit({ content: `Removed **${name}**. Restarting…` });
-    await restart(`plugin repo ${name} removed`);
+    const unclean: string[] = [];
+    await removeRepo(name, async (paths) => {
+      if (!force && paths.some((p) => plugins.some((l) => l.path === p)))
+        await prompt.edit({ content: `Removing **${name}**: waiting up to ${timeouts.grace / 1000}s for its plugins to finish…` });
+      // All at once: each gets the whole grace, not a share of it.
+      await Promise.all(
+        paths.map(async (path) => {
+          // From the scan: a stopped plugin isn't loaded, but its settings are declared.
+          const id = repo.plugins.find((p) => p.path === path)?.id ?? plugins.find((p) => p.path === path)?.meta.id;
+          const { problem } = await unloadPlugin(path, { force });
+          forgetPlugin(path, id);
+          if (problem) unclean.push(`\`${path}\` (${problem})`);
+        }),
+      );
+    });
+    log.notice(`Plugin repo ${name} removed by ${who(ctx)}${force ? ' (--force)' : ''}`);
+    await record(ctx, 'repo.remove', name, force ? { force } : undefined);
+    // A plugin that didn't stop cleanly may still load files from the deleted folder.
+    const note = unclean.length
+      ? ` These didn't stop cleanly and may still be running: ${unclean.join(', ')}. Restart the bot (\`${ctx.prefix}root restart\`) to end them.`
+      : '';
+    await prompt.edit({ content: `Removed **${name}**.${note}` });
   },
 };
 

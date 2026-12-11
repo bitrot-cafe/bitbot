@@ -3,12 +3,12 @@ import { coreSettings } from './core-settings.js';
 import { humanDuration, takeCooldown, type Reservation } from './cooldown.js';
 import { confirm } from './confirm.js';
 import { createContext } from './context.js';
-import { runAs, signalFor } from './guard.js';
+import { coreSignal, PluginStoppedError, runAs } from './guard.js';
 import { groupUsage, usageLine } from './help.js';
 import { createLogger, errorMessage, isDebug } from './logger.js';
 import { checkAccess, permissionErrorReply } from './permissions.js';
 import { applyFixes, parseOptions, resolveOptions } from './options.js';
-import { resolveCommand } from './registry.js';
+import { type BotCommand, resolveCommand } from './registry.js';
 import { rolesOf } from './roles.js';
 import { clip, code } from './text.js';
 
@@ -44,6 +44,10 @@ export const punctuationPrompt = { timeoutMs: 60_000 };
  * Handle a message: run the command it calls, if any. `me` is the bot's user ID (for a mention used as
  * the prefix). Never throws: a failing command is logged and answered with a ref.
  */
+/** The reply when a command's plugin was stopped before or while it ran. */
+const stoppedReply = (command: BotCommand) => `\`${command.origin}\` isn't running anymore (it was stopped).`;
+const isAbort = (error: unknown) => error instanceof Error && error.name === 'AbortError';
+
 export async function handleMessage(message: Message, me: string | undefined) {
   if (message.author.bot || !message.content) return;
 
@@ -67,7 +71,7 @@ export async function handleMessage(message: Message, me: string | undefined) {
     rest,
     prefix,
     invokedAs: typed.join(' '),
-    signal: signalFor(command.origin),
+    signal: command.load?.signal ?? coreSignal(),
     refund: () => void (counted = false),
     usage: async (note) => {
       counted = false;
@@ -142,10 +146,17 @@ export async function handleMessage(message: Message, me: string | undefined) {
       }
       if (!ready) return;
     }
+    // Its plugin was stopped while this waited (a question above): not run.
+    const load = command.load;
+    if (load?.stopping) {
+      reservation.release();
+      return void (await message.reply(stoppedReply(command)));
+    }
     try {
       const run = command.run;
-      // A plugin's command runs as that plugin (guard.ts): listeners and timers it starts are attributed to it.
-      if (command.origin) await runAs(command.origin, () => run(ctx));
+      // A plugin's command runs as that plugin's load (guard.ts): what it starts is attributed to it, and a
+      // stop waits for it to finish.
+      if (load) await load.run(() => runAs(load, () => run(ctx)));
       else await run(ctx);
     } catch (error) {
       reservation.release();
@@ -154,6 +165,11 @@ export async function handleMessage(message: Message, me: string | undefined) {
     if (counted) reservation.commit();
     else reservation.release();
   } catch (error) {
+    // Cut off by a stop (forced, out of time, or shutdown): not a bug in the command.
+    if (command.load?.signal.aborted && (error instanceof PluginStoppedError || isAbort(error))) {
+      log.info(`Command "${command.name}" was cut off: its plugin ${command.origin} was stopped`);
+      return void (await message.reply(stoppedReply(command)).catch(() => {}));
+    }
     const context = { user: message.author.id, guild: message.guildId, channel: message.channelId, content: clip(message.content, 300) };
     // The API refused for lack of a permission (often: the bot can't post in this channel). That's a
     // guild's configuration, not a bug: logged at info, so it reaches the console but not the log channel

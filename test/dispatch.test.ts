@@ -249,6 +249,41 @@ test('a subcommand can require a stricter role than its group: admins are refuse
   }
 });
 
+test('a command whose plugin is stopped: not run if the stop came first; cut off mid-run (forced) gets a plain reply, not the error', async () => {
+  const { PluginLoad } = await import('../src/guard.js');
+  const load = new PluginLoad('local/st');
+  let release: () => void = () => {};
+  const cmd = {
+    name: 'stp',
+    description: '',
+    cooldown: 0,
+    origin: 'local/st',
+    load,
+    run: async (ctx: CommandContext) => {
+      seen = { name: 'stp', args: ctx.args, rest: ctx.rest, invokedAs: ctx.invokedAs };
+      await new Promise<void>((resolve) => (release = resolve));
+      ctx.signal.throwIfAborted();
+    },
+  };
+  commands.set('stp', cmd);
+  try {
+    // Mid-run: forced stop aborts the signal; the AbortError gets the plain reply.
+    const running = send('!stp');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(load.runs, 1, 'counted, so a graceful stop waits for it');
+    load.controller.abort(new DOMException('stopped', 'AbortError'));
+    release();
+    assert.deepEqual((await running).map(String), ["`local/st` isn't running anymore (it was stopped)."]);
+    assert.equal(load.runs, 0);
+    // Resolved, then the stop began before it ran: not run.
+    load.stopping = true;
+    assert.deepEqual((await send('!stp')).map(String), ["`local/st` isn't running anymore (it was stopped)."]);
+    assert.equal(last(), null);
+  } finally {
+    commands.delete('stp');
+  }
+});
+
 test('the context: who and where, the alias as typed, and the guild looked up once for the check and the command', async () => {
   guildLookups = 0;
   await send('??insp', { guildId: GUILD, author: 'u3' }); // this guild's prefix (set above)

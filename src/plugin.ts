@@ -116,8 +116,8 @@ export type CommandContext = {
   /** Show "typing…" in the channel, for a command that takes a while. */
   typing(): Promise<void>;
   /**
-   * Aborted when the plugin stops (the bot shutting down): end long work and waits early. The same as
-   * `bot.signal` for now, so it outlives the command: remove a listener you add to it when your work ends
+   * "Out of time, drop it": aborted when the plugin is stopped and its time is up (see `bot.signal`). A
+   * running command is waited for on a normal stop, so it can finish. The same as `bot.signal` for now, so it outlives the command: remove a listener you add to it when your work ends
    * (or add it with `{ once: true }` and still remove it then).
    */
   signal: AbortSignal;
@@ -212,7 +212,10 @@ export type Cooldown = number | CooldownLimit | CooldownLimit[];
 export type Plugin = {
   commands: Command[];
   /**
-   * Runs once, after the bot first connects: register event listeners, start timers.
+   * Runs after the bot first connects (or when the plugin is started later): register event listeners,
+   * start timers. It can run more than once in one process: a plugin that's stopped and started again gets
+   * its factory and setup called again, on the module already in memory (module-level variables keep their
+   * values; keep state inside the factory, or reset it here).
    * A throw is logged; the plugin stays loaded (its commands work), only what setup didn't get to is
    * missing. Over 30 s, the bot stops waiting for it (it keeps running). A listener you attach to the
    * client that throws is logged under your plugin's name; the other listeners still run.
@@ -221,8 +224,14 @@ export type Plugin = {
    */
   setup?: (ctx: PluginContext) => void | Promise<void>;
   /**
-   * Runs on shutdown, alongside the other plugins' stops, after `bot.signal` has aborted: clear timers,
-   * flush state. Given 2 s.
+   * "Finish up." Runs when the plugin stops: clear timers, finish or hand off work in progress, flush state.
+   * - Soft stop (an admin stops or disables it, while the bot keeps running): its commands and client
+   *   listeners are already gone, and `bot.signal` hasn't aborted yet. It has up to 30 s, and may await
+   *   work in progress (a sync under way); its running commands are waited for too. Then `bot.signal`
+   *   aborts. Taking longer, or throwing, leaves it stopped but not cleanly: it can't start again until
+   *   the bot restarts.
+   * - Shutdown, restart, update, or a forced stop: `bot.signal` has already aborted, and it has 2 s.
+   * The grace is a courtesy, not a guarantee (a crash or reboot cuts work off): stay safe when interrupted.
    */
   stop?: () => void | Promise<void>;
 };
@@ -263,8 +272,11 @@ export type BotAPI = {
   /** Logger labelled as this plugin in the log channel. */
   log: Logger;
   /**
-   * Aborted when the plugin stops: at shutdown, before its `stop` runs, or when its load took too long
-   * (its code may still be running). Pass it to fetch() and friends, and end timers and loops on it.
+   * "Out of time, drop it." Aborted when the plugin's time is up: at shutdown (before `stop` runs), at the
+   * end of a soft stop's grace (after `stop` finished, or 30 s), at once on a forced stop, or when its load
+   * failed or took too long (its code may still be running). Pass it to fetch() and friends, and end timers
+   * and loops on it. After it aborts, this `bot` object refuses everything but logging (PluginStoppedError):
+   * code still running then is refused, with a warning that it outlived its plugin.
    */
   signal: AbortSignal;
   /**
@@ -321,5 +333,7 @@ export type BotAPI = {
  *   import type { PluginFactory } from 'bitbot';
  *   const plugin: PluginFactory = (bot) => ({ commands: [...] });
  *   export default plugin;
+ * It may be called more than once in one process (stopped, then started again), each time with a new
+ * `bot`: keep state inside it rather than at module level.
  */
 export type PluginFactory = (bot: BotAPI) => Plugin | Promise<Plugin>;

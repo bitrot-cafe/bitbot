@@ -1,7 +1,7 @@
 import { audit } from './audit.js';
 import { enterSafeMode, safeMode } from './config.js';
 import { checkCrashes, CRASH_LIMIT, CRASH_WINDOW_MS, recordCrash, restoreCrashes } from './crashes.js';
-import { blame, blameVia } from './guard.js';
+import { blame, blameVia, isStoppedRefusal } from './guard.js';
 import { shutdown } from './lifecycle.js';
 import { createLogger } from './logger.js';
 import { disablePlugin } from './repos.js';
@@ -22,9 +22,14 @@ const loggerFor = (plugin: string | undefined) => (plugin ? createLogger(plugin,
  * disabled at the next start (guardCrashLoop).
  */
 export function installCrashHandlers() {
-  process.on('unhandledRejection', (reason) => loggerFor(blame(reason)).error('Unhandled promise rejection', reason));
+  process.on('unhandledRejection', (reason) => {
+    if (isStoppedRefusal(reason)) return; // warned once per stop (guard.ts)
+    loggerFor(blame(reason)).error('Unhandled promise rejection', reason);
+  });
   let crashed = false;
   process.on('uncaughtException', async (error) => {
+    // The bot refusing a stopped plugin's leftover code: its own doing, not an unknown state. Not a crash.
+    if (isStoppedRefusal(error)) return;
     const blamed = blameVia(error);
     const plugin = blamed?.plugin;
     loggerFor(plugin).error(`Uncaught exception${plugin ? ` in plugin ${plugin}` : ''}, exiting`, error);

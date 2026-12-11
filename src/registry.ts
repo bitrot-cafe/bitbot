@@ -1,6 +1,7 @@
 import type { Command, Plugin } from './plugin.js';
 import type { PluginMeta } from './plugin-meta.js';
 import type { PluginSource } from './repos.js';
+import type { PluginLoad } from './guard.js';
 
 /**
  * A command as the bot holds it: what its author wrote (a plugin's own objects are copied, never changed),
@@ -10,6 +11,8 @@ export type BotCommand = Omit<Command, 'subcommands'> & {
   subcommands?: BotCommand[];
   /** The plugin (its path) the command comes from; undefined for the core. */
   origin?: string;
+  /** The load of that plugin it belongs to: runs as it, and is refused once it's stopping. */
+  load?: PluginLoad;
   /** Once resolved (inherit): every bot role this command and its parents require. */
   requiredRoles?: string[];
 };
@@ -30,6 +33,8 @@ export type LoadedPlugin = Omit<Plugin, 'commands'> & {
   source: PluginSource;
   repo?: string;
   meta: PluginMeta;
+  /** This load (guard.ts): its signal, listeners and running commands. */
+  load: PluginLoad;
 };
 
 /** Loaded plugins, in load order. */
@@ -76,6 +81,7 @@ function inherit(parent: BotCommand, child: BotCommand): BotCommand {
     name: `${parent.name} ${child.name}`,
     requiredRoles: union(requiredRolesOf(parent), requiredRolesOf(child)),
     origin: child.origin ?? parent.origin,
+    load: child.load ?? parent.load,
     guildOnly: parent.guildOnly || child.guildOnly,
     cooldown: child.cooldown ?? parent.cooldown,
     userPermissions: union(parent.userPermissions, child.userPermissions),

@@ -137,11 +137,11 @@ As bot root:
 | `!root plugins list [loaded \| stopped \| failed \| available] [page]` | Every plugin by state: 🟢 loaded, ⚫ stopped, 🔴 failed (enabled but not loaded, and why), ⚪ available; 🛡️ marks protected ones. Pages of 10, turned with ⬅️/➡️ |
 | `!root plugins info <plugin>` | Details: version, API, settings, dependencies, commands |
 | `!root plugins enable <plugin>` | Opt a plugin in after ✅ (approving its dependencies), and load it **without a restart** |
-| `!root plugins disable <plugin>` | Opt it out after ✅ (its data is kept); restarts |
+| `!root plugins disable <plugin> [--force]` | Opt it out after ✅ (its data is kept); a running one is stopped in place, no restart (see soft stop below) |
 | `!root plugins approve <plugin>` | Approve an enabled plugin's dependencies when it's waiting for that, and load it |
 | `!root plugins add <https-url> [branch\|tag] [--name folder]` | Clone a repo and list its plugins, after ✅. **Enables nothing**. Its folder is named `<host>-<owner>-<repo>` (below) unless `--name` gives one |
 | `!root plugins update [repo]` | Fetch, show the new commits (and changed dependencies), apply after ✅; restarts |
-| `!root plugins remove <repo>` | Delete a repo and disable its plugins (their data is kept), after ✅; restarts |
+| `!root plugins remove <repo> [--force]` | Delete a repo and disable its plugins (their data is kept), after ✅; running ones are stopped in place, no restart |
 | `!root plugins repos` | Managed repos, their commits and plugins |
 | `!root plugins protect <plugin>` / `unprotect <plugin>` | Make starting, stopping and configuring it root-only (by its id: kept across disable, enable and re-adds) |
 
@@ -154,12 +154,26 @@ available ones on one line) and can:
 | Command | What it does |
 |---|---|
 | `!admin plugins start <plugin>` | Load an enabled plugin that isn't running (stopped, or not loaded earlier), **without a restart**. Every check still applies: dependencies root hasn't approved wait for root |
-| `!admin plugins stop <plugin>` | After ✅, restart the bot without it (in every guild) until it's started again. One that isn't running is just marked stopped |
+| `!admin plugins stop <plugin> [--force]` | After ✅, stop it in every guild until it's started again, without a restart (soft stop, below). One that isn't running is just marked stopped |
 
 A stopped plugin stays enabled and isn't loaded at startup; `disable` clears it. A plugin root protected is
 root's to start, stop and configure (`!admin config set`/`unset` on its settings); its own commands are
 unaffected (a plugin makes one root-only with `requiredRole: 'root'`, even inside an admin group). The crash guard always
 *disables* a plugin that keeps crashing the bot, so only root brings it back.
+
+**Soft stop.** `stop`, `disable` and `remove` take a running plugin out without restarting the bot:
+1. Its commands and client event listeners are removed at once: nothing new reaches it.
+2. It gets **30 s to finish**: its running commands and its `stop` hook are waited for (a sync under way
+   completes). `--force` skips this: it's told to drop everything at once (`bot.signal`), and its `stop` gets 2 s.
+3. Then `bot.signal` aborts and its `bot` object refuses everything but logging.
+
+The bot can only cut off what goes through it. A plugin's own timers and connections end only if it ends
+them (on `bot.signal`, or in `stop`), and leftover code can still use the client it was given (send
+messages). Leftover code that touches `bot` is refused, with a warning naming the plugin; restart the bot
+to end it. A plugin that didn't finish in time, or whose `stop` threw, can't start again until the bot
+restarts, so two copies of its work never run at once. Starting a plugin again runs its code already in
+memory: changed code needs a restart, and one whose package.json or dependencies changed won't start
+until then. `update` still restarts. A stopped plugin's settings stay editable with `!admin config`.
 
 **Repo folder names** come from the URL: `<host>-<owner>-<repo>`, lower case letters and digits only in each
 part (at most 12, 16 and 24 characters). `https://github.com/bitrot-cafe/bitbot-plugins` becomes
@@ -190,7 +204,8 @@ loaded wins).
 
 **Crashes:** a plugin's errors are logged under its name and don't stop the bot: a failing command,
 setup or stop hook, and a failing event listener (the other listeners still run). A plugin whose import
-and factory take over 30 s isn't loaded; a setup taking over 30 s isn't waited for; each stop gets 2 s.
+and factory take over 30 s isn't loaded; a setup taking over 30 s isn't waited for; each stop gets 2 s at
+shutdown (30 s on a soft stop).
 An error nothing catches still restarts the bot, but is first recorded, with the plugin it came from
 (from the stack, else from which plugin started the timer or callback). A plugin blamed for 3 crashes
 within 10 minutes is **disabled** at the next start (logged, audited; re-enable it once fixed). 3 crashes
@@ -277,7 +292,7 @@ const plugin: PluginFactory = (bot) => ({
     },
   ],
   setup: ({ client }) => bot.log.info(`connected as ${client.user?.username}`), // optional: once connected (or when loaded later)
-  stop: () => {}, // optional: runs on shutdown, after bot.signal has aborted
+  stop: () => {}, // optional: "finish up" when it stops (soft stop: up to 30 s; shutdown: 2 s, after bot.signal)
 });
 
 export default plugin;
@@ -335,6 +350,12 @@ export default plugin;
     loading, with the reason. A command with options can't have subcommands.
 - **`setup`** gets `{ client }`. Whatever it starts (timers, listeners on anything but the client,
   connections) must end when `bot.signal` aborts, or in `stop`.
+- **Your plugin can be stopped and started again while the bot runs** (soft stop, above). Your factory and
+  `setup` then run again on the module already in memory: keep state inside the factory, not at module
+  level (or reset it in `setup`). `stop` is "finish up": on a soft stop it may await work in progress for up
+  to 30 s before `bot.signal` ("out of time") aborts. Stay safe when interrupted anyway. Your client
+  listeners are taken off before `stop` runs, so a command of yours still waiting for a reaction or reply
+  won't get one: cancel such waits in `stop`, or the stop runs out of time and needs a restart.
 - **Don't import runtime values from `@fluxerjs/core` or the bot.** Use `bot.fluxer.*` and `bot.*`.
   `import type` is fine. Don't read `process.env`: declare a setting.
 - **Files:** never write into your plugin's folder (repo clones are reset on every start, and `builtin/` is

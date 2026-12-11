@@ -123,7 +123,7 @@ ${s.commands.map((c) => `      <tr><td><code>${escapeHtml(usageLine(c))}</code>$
 <h1>${escapeHtml(botName)} commands</h1>
 <p>Prefix: <code>${escapeHtml(prefix)}</code> · <code>${escapeHtml(prefix)}help &lt;plugin | command&gt;</code> in chat for details.</p>
 ${body}
-<footer>Generated ${new Date().toISOString().slice(0, 10)} from the plugins this bot has loaded.</footer>
+<footer>Generated <time datetime="${new Date().toISOString()}">${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC</time> from the plugins this bot has loaded.</footer>
 </body>
 </html>
 `;
