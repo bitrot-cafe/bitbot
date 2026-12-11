@@ -42,14 +42,20 @@ export async function protectionRefusal(user: Who, id: string | undefined, what:
   return `${code(id)} is protected: only bot root can ${what}`;
 }
 
-/** One enabled plugin's state, for `!admin plugins` and root's list/info. */
-export function stateOf(path: string, { stopped, isProtected }: { stopped?: { at: string; by: string | null }; isProtected: boolean }) {
+/** A plugin's id: from disk, or (package.json unreadable now) from the loaded plugin, so protection holds. */
+const idOf = (folder: PluginFolder) => folder.id ?? plugins.find((p) => p.path === folder.path)?.meta.id;
+
+/** One enabled plugin's state, for `!admin plugins` and root's list/info. `full`: the whole reason (info). */
+export function stateOf(
+  path: string,
+  { stopped, isProtected, full = false }: { stopped?: { at: string; by: string | null }; isProtected: boolean; full?: boolean },
+) {
   const loaded = plugins.some((p) => p.path === path);
   const base = loaded
     ? `${STATE.running} running`
     : stopped
       ? `${STATE.stopped} stopped by ${plain(nameOf(stopped.by), 100)} ${when(stopped.at)}`
-      : `${STATE.failed} not loaded: ${clip(disabledPlugins.find((d) => d.path === path && d.reason !== STOPPED)?.reason ?? 'restart to load it', 200)}`;
+      : `${STATE.failed} not loaded: ${clip(disabledPlugins.find((d) => d.path === path && d.reason !== STOPPED)?.reason ?? 'restart to load it', full ? 900 : 200)}`;
   return `${base}${isProtected ? ' · 🛡️ protected' : ''}`;
 }
 
@@ -154,7 +160,7 @@ const start: Command = {
     const found = await enabledPlugin(ctx, ctx.options.plugin as string);
     if (typeof found === 'string') return ctx.reply(`Can't start it: ${found}`);
     const { path } = found;
-    const refusal = await protectionRefusal(ctx.user, found.id, 'start or stop it');
+    const refusal = await protectionRefusal(ctx.user, idOf(found), 'start or stop it');
     if (refusal) return ctx.reply(`Can't start it: ${refusal}.`);
     const stopped = (await stoppedPlugins()).get(path);
     if (plugins.some((p) => p.path === path)) {
@@ -195,7 +201,7 @@ const stop: Command = {
     const found = await enabledPlugin(ctx, ctx.options.plugin as string);
     if (typeof found === 'string') return ctx.reply(`Can't stop it: ${found}`);
     const { path } = found;
-    const refusal = await protectionRefusal(ctx.user, found.id, 'start or stop it');
+    const refusal = await protectionRefusal(ctx.user, idOf(found), 'start or stop it');
     if (refusal) return ctx.reply(`Can't stop it: ${refusal}.`);
     const loaded = plugins.some((p) => p.path === path);
     const already = (await stoppedPlugins()).has(path);
@@ -221,7 +227,7 @@ const stop: Command = {
     );
     if (!ok) return prompt.edit({ content: 'Cancelled.' });
     // Root may have protected it while the prompt waited.
-    const late = await protectionRefusal(ctx.user, found.id, 'start or stop it');
+    const late = await protectionRefusal(ctx.user, idOf(found), 'start or stop it');
     if (late) return prompt.edit({ content: `Not stopped: ${late}.` });
     if (!(await setStopped(path, who(ctx)))) return prompt.edit({ content: `\`${path}\` isn't enabled anymore.` });
     await record(ctx, 'plugin.stop', path, { restart: true });

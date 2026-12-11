@@ -13,9 +13,8 @@ import { trackGuilds } from './guilds.js';
 import { writeHelpPage } from './help.js';
 import { botInviteUrl } from './invite.js';
 import { onShutdown, shutdown } from './lifecycle.js';
-import { loadPlugins, startPlugins, startupWarnings, stopPlugins } from './loader.js';
-import { attachLogChannel, checkLogChannel, createLogger } from './logger.js';
-import { disabledPlugins } from './registry.js';
+import { loadPlugins, startPlugins, stopPlugins } from './loader.js';
+import { attachLogChannel, checkLogChannel, createLogger, postStartupLog } from './logger.js';
 import { prepareRepos } from './repos.js';
 import { loadApplicationOwner, loadPermissions, setRolesClient } from './roles.js';
 import { loadSettings } from './settings.js';
@@ -76,13 +75,7 @@ client.on(Events.Ready, () => {
   ownerLookup = loadApplicationOwner(client).catch((error) => void log.error('Could not look up the application owner', error));
   log.info(`Logged in as ${client.user?.username} (prefix "${coreSettings.prefix()}", bitbot ${build.version} @ ${build.commit})`);
   checkLogChannel(client);
-  if (disabledPlugins.length) {
-    // Repeated now that we're connected, so it reaches the log channel (load-time logs can't).
-    log.warn(`${disabledPlugins.length} plugin(s) not loaded`, {
-      plugins: disabledPlugins.map((p) => `${p.path}: ${p.reason}`),
-    });
-  }
-  for (const warning of startupWarnings) log.warn(warning);
+  postStartupLog(); // the first Ready only: what was logged while starting, as one message
   writeHelpPage(client.user?.username ?? 'Bot');
   if (client.guilds.size === 0) {
     log.info(`Not in any guilds yet. Add the bot with:\n${botInviteUrl(client)}`);

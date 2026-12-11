@@ -13,7 +13,7 @@ const { migrate, openDb, setDb } = await import('../src/db/index.js');
 const { handleMessage, punctuationPrompt, resetRefusals } = await import('../src/dispatch.js');
 const { commands } = await import('../src/registry.js');
 const { resetCooldowns } = await import('../src/cooldown.js');
-const { setApplicationOwner } = await import('../src/roles.js');
+const { setApplicationOwner, setRoles } = await import('../src/roles.js');
 const { setSetting } = await import('../src/settings.js');
 
 const BOT = '1000';
@@ -62,6 +62,17 @@ const limited: Command = {
   },
 };
 const adminOnly: Command = { name: 'secret', description: '', requiredRole: 'admin', run: record('secret') };
+// An admin command with a stricter subcommand: the subcommand needs both roles (root holds both).
+const adminGroup: Command = {
+  name: 'acc',
+  description: '',
+  requiredRole: 'admin',
+  cooldown: 0,
+  subcommands: [
+    { name: 'check', description: '', run: record('acc check') },
+    { name: 'nuke', description: '', requiredRole: 'root', run: record('acc nuke') },
+  ],
+};
 const serverOnly: Command = { name: 'here', description: '', guildOnly: true, cooldown: 0, run: record('here') };
 let inspected: Record<string, unknown> | null = null;
 const inspect: Command = {
@@ -107,7 +118,7 @@ const giveCmd: Command = {
   },
 };
 const roleCmd: Command = { name: 'grant', description: '', cooldown: 0, options: [{ name: 'role', type: 'role' }], run: record('grant') };
-for (const c of [echo, group, limited, adminOnly, serverOnly, inspect, giveCmd, roleCmd]) commands.set(c.name, c);
+for (const c of [echo, group, limited, adminOnly, adminGroup, serverOnly, inspect, giveCmd, roleCmd]) commands.set(c.name, c);
 
 let guildLookups = 0;
 /**
@@ -219,6 +230,23 @@ test("refusals: the reason is given once a minute, not at every try; the command
   assert.match(String((await send('!here'))[0]), /only works in a server/);
   await send('??here', { guildId: GUILD }); // this guild's prefix (set above)
   assert.equal(last()?.name, 'here');
+});
+
+test('a subcommand can require a stricter role than its group: admins are refused it, root is not', async () => {
+  setRoles('roles:\n  admin:\n    users: ["555"]\n');
+  try {
+    await send('!acc check', { author: '555' });
+    assert.equal(last()?.name, 'acc check');
+    assert.match(String((await send('!acc nuke', { author: '555' }))[0]), /Only bot root/);
+    assert.equal(last(), null);
+    await send('!acc nuke', { author: 'owner' });
+    assert.equal(last()?.name, 'acc nuke');
+    const { whoCanUse } = await import('../src/help.js');
+    const { resolveCommand } = await import('../src/registry.js');
+    assert.equal(whoCanUse(resolveCommand('acc', ['nuke'])!.command), 'Bot root'); // !help says so
+  } finally {
+    setRoles('');
+  }
 });
 
 test('the context: who and where, the alias as typed, and the guild looked up once for the check and the command', async () => {

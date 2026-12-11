@@ -43,7 +43,8 @@ export type Command = {
    * A bot role (permissions.yaml) the caller must hold: 'root', 'admin', or a role your plugin declares
    * in package.json ("bitbot": { "roles": [...] }). root holds every role. A top-level command needing
    * 'root' or 'admin' is mounted under that group (!admin <name>), so role-gated commands are grouped
-   * the same way everywhere. Subcommands inherit it.
+   * the same way everywhere. Subcommands inherit it, and may add a stricter one of their own: a
+   * subcommand with 'root' under an 'admin' command needs both (root holds both).
    */
   requiredRole?: string;
   /** Refuse to run in DMs. */
@@ -228,10 +229,12 @@ export type Plugin = {
 
 /** A plugin's declared settings. Read on use, so chat changes apply immediately. */
 export type PluginConfig = {
-  /** The setting's value; pass a guild ID for a `perGuild` setting (falls back to the bot-wide value). */
-  get<T extends SettingValue = SettingValue>(key: string, guildId?: string): T | undefined;
-  /** Required settings that have no value. */
-  missing(): string[];
+  /**
+   * The setting's value; pass a guild ID (`ctx.guildId`) for a `perGuild` setting (falls back to the
+   * bot-wide value; null or none: the bot-wide value). A `required` one always has a value while the plugin
+   * loads: the bot doesn't load it without (an admin can unset one while it runs, though).
+   */
+  get<T extends SettingValue = SettingValue>(key: string, guildId?: string | null): T | undefined;
 };
 
 /** What setup receives. Config, store and log are on the factory's `bot` object. */
@@ -247,7 +250,7 @@ export type { Logger };
 export type BotAPI = {
   /**
    * The plugin API version this bot implements: the bot's own "major.minor". Declare what your plugin
-   * needs in its package.json, `"bitbot": { "api": "0.3" }`: same major, and at most this minor.
+   * needs in its package.json, `"bitbot": { "api": "0.6" }`: same major, and at most this minor.
    */
   apiVersion: string;
   /**

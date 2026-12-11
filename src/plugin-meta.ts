@@ -77,8 +77,9 @@ function checkSetting(key: string, def: unknown): string | null {
     return `setting "${key}": a ${def.secret === true ? 'secret' : 'required'} setting can't be perGuild`;
   for (const [field, value] of Object.entries(def)) {
     if (field === 'type' || field === 'description') continue;
-    if (!types[field]) return `setting "${key}": unknown field ${JSON.stringify(field)}`;
-    if (!types[field].includes(typeof value)) return `setting "${key}": "${field}" must be ${types[field].join(' or ')}`;
+    const allowed = Object.hasOwn(types, field) ? types[field] : undefined;
+    if (!allowed) return `setting "${key}": unknown field ${JSON.stringify(field)}`;
+    if (!allowed.includes(typeof value)) return `setting "${key}": "${field}" must be ${allowed.join(' or ')}`;
   }
 
   return null;

@@ -198,7 +198,7 @@ const pluginsInfo: Command = {
         : 'local folder';
     const isProtected = !!folder.id && (await protectedIds()).has(folder.id);
     const state = (await enabledPaths()).has(folder.path)
-      ? stateOf(folder.path, { stopped: (await stoppedPlugins()).get(folder.path), isProtected })
+      ? stateOf(folder.path, { stopped: (await stoppedPlugins()).get(folder.path), isProtected, full: true })
       : `not enabled${isProtected ? ' · 🛡️ protected' : ''}`;
     const embed = new EmbedBuilder()
       .setTitle(folder.title ?? folder.path)
@@ -541,6 +541,9 @@ function describeUpdate(u: PendingUpdate) {
  */
 export async function describeSettingsChanges(pending: PendingUpdate[], enabled: Set<string>, prefix: string) {
   const lines: string[] = [];
+  // The short form, for a prompt that can't hold the full one: what blocks loading stays, the rest is counted.
+  const blocking: string[] = [];
+  let changed = 0;
   for (const u of pending) {
     for (const p of u.plugins) {
       if (!p.meta) continue;
@@ -554,10 +557,15 @@ export async function describeSettingsChanges(pending: PendingUpdate[], enabled:
         ...change.groups.map((g) => `now required: one of ${g.map((k) => `\`${k}\``).join(' / ')}`),
       ].filter(Boolean);
       lines.push(`⚙️ \`${p.path}\` settings: ${what.join(' · ')}`);
-      if (change.missing && enabled.has(p.path)) lines.push(`  ⚠️ It won't load after the update until they're set: ${change.missing}`);
+      changed++;
+      if (change.missing && enabled.has(p.path)) {
+        lines.push(`  ⚠️ It won't load after the update until they're set: ${change.missing}`);
+        blocking.push(`⚠️ \`${p.path}\` won't load after the update until they're set: ${change.missing}`);
+      }
     }
   }
-  return lines.join('\n');
+  const short = changed ? [`⚙️ Settings change in ${changed} plugin(s).`, ...blocking].join('\n') : '';
+  return { full: lines.join('\n'), short };
 }
 
 const update: Command = {
@@ -592,11 +600,18 @@ const update: Command = {
     ).filter((p) => p !== null);
     const depsNote = toApprove.map((p) => describeDeps(p.path, p.deps!)).join('\n');
     const summary = pending.map(describeUpdate).join('\n');
-    const settingsNote = await describeSettingsChanges(pending, enabled, ctx.prefix);
-    // Within one message: the commits are cut first; settings changes and what ✅ approves (the
-    // dependencies) stay whole.
-    const approves = `${settingsNote ? `\n\n${settingsNote}` : ''}${depsNote ? `\n\n${depsNote}\n✅ also approves these dependencies.` : ''}`;
-    const shown = (end: string) => fitMessage(summary, `${approves}${end}`, PROMPT_MAX);
+    const settings = await describeSettingsChanges(pending, enabled, ctx.prefix);
+    // Within one message: the commits are cut first. What ✅ approves (the dependencies) and the question stay
+    // whole; the settings note stays whole if it fits beside them, else its short form (what blocks loading),
+    // else that is cut after the commits.
+    const approves = depsNote ? `\n\n${depsNote}\n✅ also approves these dependencies.` : '';
+    const shown = (end: string) => {
+      const kept = `${approves}${end}`;
+      const fits = (note: string) => note.length + kept.length + 300 <= PROMPT_MAX; // room for a few commits
+      const note = fits(settings.full) ? settings.full : fits(settings.short) ? settings.short : null;
+      if (note === null) return fitMessage(`${summary}\n\n${settings.short}`, kept, PROMPT_MAX);
+      return fitMessage(summary, `${note ? `\n\n${note}` : ''}${kept}`, PROMPT_MAX);
+    };
     const { ok, prompt } = await confirm(ctx, shown(`${unchecked ? `\n\n${unchecked}` : ''}\n\nApply and restart?`));
     if (!ok) return prompt.edit({ content: shown(`${unchecked ? `\n\n${unchecked}` : ''}\n\nCancelled; nothing changed.`) });
     await prompt.edit({ content: shown('\n\nUpdating…') });

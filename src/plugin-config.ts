@@ -158,9 +158,9 @@ export async function readConfigFile(meta: PluginMeta): Promise<FileValues> {
     const key = isScalar(pair.key) ? String(pair.key.value) : '';
     const def = Object.hasOwn(defs, key) ? defs[key] : undefined;
     if (!def) {
-      // Named when it looks like a setting (a typo); otherwise by line: a reversed line puts the value first.
+      // By line, never by name: a reversed line puts the value first, and many keys look like setting names.
       const range = isScalar(pair.key) ? pair.key.range : undefined;
-      unknown.push(/^[a-z0-9_]{1,64}$/.test(key) ? key : `line ${lineOf(range?.[0])}`);
+      unknown.push(`line ${lineOf(range?.[0])}`);
       continue;
     }
     // "", an empty value, and a bare null or ~ (nobody means the word): unset. A quoted "null" is text.
@@ -180,7 +180,7 @@ export async function readConfigFile(meta: PluginMeta): Promise<FileValues> {
       result.problems.push(`${name}: ${key} ${expected(def)}`);
     }
   }
-  if (unknown.length) result.warnings.push(`${name} has settings ${meta.title} doesn't declare (typos?): ${unknown.join(', ')}`);
+  if (unknown.length) result.warnings.push(`${name} has settings ${meta.title} doesn't declare (typos?) on ${unknown.join(', ')}`);
   return result;
 }
 

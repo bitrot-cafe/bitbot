@@ -2,11 +2,12 @@ import { randomBytes } from 'node:crypto';
 import { EmbedBuilder, serializeError, type Client, type PermissionString } from '@fluxerjs/core';
 import { coreSettings } from './core-settings.js';
 import { permissionLabel, permissionsIn } from './permissions.js';
-import { clip } from './text.js';
+import { clip, oneLine } from './text.js';
 
 /*
  * Logging. Every line goes to the console; notices, warnings and errors also go to the log channel when
- * one is set (setting core.log_channel, or BITBOT_LOG_CHANNEL).
+ * one is set (setting core.log_channel, or BITBOT_LOG_CHANNEL). Those written while starting (before the
+ * first Ready) are posted together, as one message, once connected.
  * Use notice for normal events an operator should see (e.g. an account was disabled), not for problems.
  * Debug mode (BITBOT_DEBUG=true, or !root debug on) shows debug lines and puts error details in user replies.
  */
@@ -144,11 +145,64 @@ function emit(entry: Entry) {
   const out = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
   Object.keys(extra).length ? out(line, extra) : out(line);
 
-  // Only once connected: before login the API rejects us (startup errors stay console-only).
-  const channelId = client?.user ? logChannelId() : '';
-  if (channelId && (level === 'notice' || level === 'warn' || level === 'error')) {
-    postToLogChannel(channelId, entry);
+  if (level !== 'notice' && level !== 'warn' && level !== 'error') return;
+  // Before the first Ready the API rejects us: held, and posted as one message by postStartupLog.
+  if (early) {
+    if (early.length < EARLY_MAX) early.push(entry);
+    else earlyDropped++;
+    return;
   }
+  const channelId = client?.user ? logChannelId() : '';
+  if (channelId) postToLogChannel(channelId, entry);
+}
+
+/* Notices, warnings and errors written before the first Ready (null once they're posted). */
+const EARLY_MAX = 200;
+let early: Entry[] | null = [];
+let earlyDropped = 0;
+const RANK = { notice: 0, warn: 1, error: 2 } as const;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
+ * Post what was logged during startup to the log channel, as one message (one line per entry, worst level
+ * first in the title and color). Call once connected; later lines are posted as they come.
+ */
+export function postStartupLog() {
+  const entries = early ?? [];
+  const dropped = earlyDropped;
+  early = null;
+  const channelId = client?.user ? logChannelId() : '';
+  if (!channelId || !entries.length) return;
+  const levels = entries.map((e) => e.level as keyof typeof RANK);
+  const worst = levels.reduce((a, b) => (RANK[b] > RANK[a] ? b : a));
+  const count = (level: keyof typeof RANK, word: string) => {
+    const n = levels.filter((l) => l === level).length;
+    return n ? plural(n, word) : '';
+  };
+  const counts = [count('error', 'error'), count('warn', 'warning'), count('notice', 'notice')].filter(Boolean).join(', ');
+  const lines = entries.map(({ level, source, message, error, ref }) => {
+    const why = error === undefined ? '' : `: ${errorMessage(error)}`;
+    return clip(
+      oneLine(`${STYLE[level as keyof typeof STYLE].emoji} \`${source.name}\` ${message}${why}${ref ? ` (ref ${ref})` : ''}`),
+      400,
+    );
+  });
+  const shown: string[] = [];
+  let length = 0;
+  for (const line of lines) {
+    if (length + line.length + 1 > 3900) break;
+    shown.push(line);
+    length += line.length + 1;
+  }
+  const more = lines.length - shown.length + dropped;
+  if (more) shown.push(`…and ${more} more, see the console`);
+  const embed = new EmbedBuilder()
+    .setTitle(`${STYLE[worst].emoji} Startup: ${counts}`)
+    .setColor(STYLE[worst].color)
+    .setDescription(shown.join('\n'))
+    .setTimestamp();
+  posted++; // counts toward the flood guard like any post
+  post(channelId, embed);
 }
 
 /** A logger labelled with where its lines come from. Plugins get theirs with kind "plugin". */

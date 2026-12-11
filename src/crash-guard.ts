@@ -3,7 +3,6 @@ import { enterSafeMode, safeMode } from './config.js';
 import { checkCrashes, CRASH_LIMIT, CRASH_WINDOW_MS, recordCrash, restoreCrashes } from './crashes.js';
 import { blame, blameVia } from './guard.js';
 import { shutdown } from './lifecycle.js';
-import { startupWarnings } from './loader.js';
 import { createLogger } from './logger.js';
 import { disablePlugin } from './repos.js';
 
@@ -77,7 +76,6 @@ export async function guardCrashLoop() {
       continue;
     }
     log.error(why);
-    startupWarnings.push(why); // repeated once connected, for the log channel
   }
   if (verdict.safeMode) {
     enterSafeMode(`the bot crashed ${CRASH_LIMIT} times within ${span}, not traced to a plugin`);

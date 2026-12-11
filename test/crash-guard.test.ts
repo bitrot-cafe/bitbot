@@ -12,7 +12,6 @@ const { migrate, openDb, setDb } = await import('../src/db/index.js');
 const { guardCrashLoop } = await import('../src/crash-guard.js');
 const { recordCrash } = await import('../src/crashes.js');
 const { enabledPaths } = await import('../src/repos.js');
-const { startupWarnings } = await import('../src/loader.js');
 const config = await import('../src/config.js');
 
 let db: Db;
@@ -26,7 +25,8 @@ after(async () => {
   await db.destroy();
 });
 
-test('at startup: a plugin that crashed the bot 3 times is disabled, audited and reported; one no longer enabled is left alone', async () => {
+test('at startup: a plugin that crashed the bot 3 times is disabled, audited and reported; one no longer enabled is left alone', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
   const now = Date.now();
   await db.insertInto('plugins_enabled').values({ path: 'local/bad', enabled_at: 'x', enabled_by: 't' }).execute();
   for (const via of ['stack', 'context', 'context'] as const) await recordCrash('local/bad', via, now - 1000);
@@ -36,8 +36,8 @@ test('at startup: a plugin that crashed the bot 3 times is disabled, audited and
   const row = await db.selectFrom('audit_log').selectAll().where('action', '=', 'plugin.disable').executeTakeFirstOrThrow();
   assert.equal(row.target, 'local/bad');
   assert.deepEqual(JSON.parse(row.details!), { by: 'crash guard', crashes: 3, traced: 1 });
-  assert.equal(startupWarnings.length, 1);
-  assert.match(startupWarnings[0]!, /local\/bad: it crashed the bot 3 times .*1 traced by stack frames, 2 inferred/);
+  assert.equal(errors.mock.callCount(), 1);
+  assert.match(String(errors.mock.calls[0]!.arguments[0]), /local\/bad: it crashed the bot 3 times .*1 traced by stack frames, 2 inferred/);
   assert.equal(config.safeMode, false);
 });
 

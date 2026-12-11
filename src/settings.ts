@@ -307,11 +307,10 @@ export function missingRequired(scope: string) {
   return [...keys, ...groups.map((g) => g.join(' / '))];
 }
 
-/** A scope's settings as a plugin sees them (ctx.config / bot.config). Unknown keys read as undefined. */
+/** A scope's settings as a plugin sees them (bot.config). Unknown keys read as undefined. */
 export function configFor(scope: string) {
   return {
-    get: <T extends SettingValue = SettingValue>(key: string, guildId?: string) =>
-      (definitionsOf(scope)[key] ? getSetting<T>(scope, key, guildId) : undefined) as T | undefined,
-    missing: () => missingRequired(scope),
+    get: <T extends SettingValue = SettingValue>(key: string, guildId?: string | null) =>
+      (definitionsOf(scope)[key] ? getSetting<T>(scope, key, guildId ?? undefined) : undefined) as T | undefined,
   };
 }

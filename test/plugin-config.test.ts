@@ -192,7 +192,7 @@ test('reading: invalid values, unknown keys, lists and malformed YAML; a secret 
     "config/strict.yaml: token isn't a valid http(s) URL",
     'config/strict.yaml: count must be a single value, not a list or a map',
   ]);
-  assert.deepEqual(read.warnings, ["config/strict.yaml has settings Strict doesn't declare (typos?): tokn"]);
+  assert.deepEqual(read.warnings, ["config/strict.yaml has settings Strict doesn't declare (typos?) on line 3"]);
   assert.ok(!JSON.stringify(read).includes('hunter2'));
 
   await writeFile(path, 'count: 1\ntoken: "hunter2-secret\n');
@@ -295,16 +295,16 @@ test('review: requireOneOf takes own, distinct, bot-wide settings only', () => {
   assert.match(problemOf({ config, requireOneOf: [['a', 'g']] }), /perGuild setting can't be in a group \(g\)/);
 });
 
-test('review: a bare null or ~ is unset (a quoted one is text); an unknown key that isn\u2019t a setting name is named by line', async () => {
+test('review: a bare null or ~ is unset (a quoted one is text); an unknown key is named by line only', async () => {
   const meta = metaOf({
     id: 'nulls',
     title: 'Nulls',
     config: { a: { type: 'string', description: 'x' }, b: { type: 'string', description: 'x' }, c: { type: 'string', description: 'x' } },
   });
-  await writeFile(join(configDir, 'nulls.yaml'), 'a: null\nb: ~\nc: "null"\nsk-live-hunter2: a\nconstructor: x\n');
+  await writeFile(join(configDir, 'nulls.yaml'), 'a: null\nb: ~\nc: "null"\nsk-live-hunter2: a\nconstructor: x\n0123abcdhunter2: a\n');
   const read = await readConfigFile(meta);
   assert.deepEqual(read.values, new Map([['c', 'null']]));
-  assert.deepEqual(read.warnings, ["config/nulls.yaml has settings Nulls doesn't declare (typos?): line 4, constructor"]);
+  assert.deepEqual(read.warnings, ["config/nulls.yaml has settings Nulls doesn't declare (typos?) on line 4, line 5, line 6"]);
   assert.ok(!JSON.stringify(read).includes('hunter2'));
 });
 
@@ -357,14 +357,27 @@ test('the update prompt names settings added, removed and newly required, and wh
   const pending = [
     { name: 'r', from: 'a', to: 'b', count: 1, commits: [], depsChanged: false, plugins: plugins(after), before: plugins(before) },
   ];
-  const text = await describeSettingsChanges(pending, new Set(['local/upd']), '!');
+  const { full: text, short } = await describeSettingsChanges(pending, new Set(['local/upd']), '!');
   assert.equal(
     text,
     '⚙️ `local/upd` settings: added `fresh`, `dflt`, `s1`, `s2` · removed `old` · now required: `kept`, `fresh`, `dflt` · now required: one of `s1` / `s2`\n' +
       "  ⚠️ It won't load after the update until they're set: `fresh` is required and isn't set. Set it with `!admin config set upd fresh <value>`; one of `s1` / `s2` is required. Set it in `config/upd.yaml`.",
   );
+  // The short form, for a prompt too long for the full one: a count, and what won't load.
+  assert.equal(
+    short,
+    "⚙️ Settings change in 1 plugin(s).\n⚠️ `local/upd` won't load after the update until they're set: `fresh` is required and isn't set. Set it with `!admin config set upd fresh <value>`; one of `s1` / `s2` is required. Set it in `config/upd.yaml`.",
+  );
   // Not enabled: the change is listed, without the warning.
-  assert.doesNotMatch(await describeSettingsChanges(pending, new Set(), '!'), /won't load/);
+  assert.doesNotMatch((await describeSettingsChanges(pending, new Set(), '!')).full, /won't load/);
   // Unchanged settings: no line.
-  assert.equal(await describeSettingsChanges([{ ...pending[0]!, before: plugins(after) }], new Set(), '!'), '');
+  assert.deepEqual(await describeSettingsChanges([{ ...pending[0]!, before: plugins(after) }], new Set(), '!'), { full: '', short: '' });
+});
+
+test('review: a setting field named like an Object method is an unknown field, not a crash', () => {
+  for (const field of ['constructor', 'toString', 'hasOwnProperty'])
+    assert.equal(
+      problemOf({ config: { k: { type: 'string', description: 'x', [field]: 'y' } } }),
+      `"bitbot.config": setting "k": unknown field "${field}"`,
+    );
 });

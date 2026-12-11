@@ -8,7 +8,17 @@ import { plugins, type Module } from './registry.js';
 import { pluginsGroup, protectionRefusal } from './operate.js';
 import { findPluginFolders, protectedIds, type PluginFolder } from './repos.js';
 import { hasRole } from './roles.js';
-import { configFileName, definitionsOf, describeScope, missingRequired, resolve, scopes, setSetting, unsetSetting } from './settings.js';
+import {
+  configFileName,
+  definitionsOf,
+  describeScope,
+  missingRequired,
+  missingSettings,
+  resolve,
+  scopes,
+  setSetting,
+  unsetSetting,
+} from './settings.js';
 import { setStatusTemplate } from './status.js';
 
 /*
@@ -142,7 +152,7 @@ const config: Command = {
   subcommands: [
     {
       name: 'set',
-      description: 'Store a setting (not secrets: those come from the environment or *_FILE).',
+      description: "Store a setting (not secrets: the core's come from the environment or *_FILE, a plugin's from config/<id>.yaml).",
       options: [
         { name: 'scope', type: 'string', description: 'core, or a plugin by its id' },
         { name: 'key', type: 'string', description: 'The setting' },
@@ -174,7 +184,7 @@ const config: Command = {
     },
     {
       name: 'unset',
-      description: 'Remove a stored setting (back to its default).',
+      description: 'Remove a stored setting (back to its default; a required one blocks the plugin until set again).',
       usage: '<scope> <key>',
       run: async (ctx) => {
         const [scope, key] = ctx.args;
@@ -184,6 +194,13 @@ const config: Command = {
           await unsetSetting(scope, key);
           log.notice(`Setting ${scope}.${key} reset by ${who(ctx)}`);
           await record(ctx, 'setting.unset', `${scope}.${key}`);
+          // A required setting: nothing to go back to. A running plugin keeps going; the next load is blocked.
+          const { keys, groups } = missingSettings(scope);
+          if (keys.includes(key) || groups.some((g) => g.includes(key))) {
+            const running = plugins.some((p) => p.meta.id === scope);
+            const when = running ? "after a restart until it's set again (it keeps running until then)" : "until it's set again";
+            return ctx.reply(`Removed **${scope}.${key}**. It's required, so ${code(scope)} won't load ${when}.`);
+          }
           return ctx.reply(
             `Removed **${scope}.${key}**; it's back to ${resolve(scope, key).source === 'env' ? 'the environment value' : 'its default'}.`,
           );

@@ -171,8 +171,6 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
       details: { by: 'BITBOT_AUTO_INSTALL_LOCAL_DEPS', packages: deps.info.total, scripts: deps.info.allowed },
     });
     log.notice(`Dependencies of ${path} approved automatically (BITBOT_AUTO_INSTALL_LOCAL_DEPS)`);
-    // At startup the log channel isn't connected yet: repeat it once connected (a late load posts above).
-    startupWarnings.push(`Dependencies of ${path} were approved automatically (BITBOT_AUTO_INSTALL_LOCAL_DEPS)`);
     deps = { state: 'install', info: deps.info };
   }
   if (deps.state === 'approve') {
@@ -240,7 +238,6 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
     if (error instanceof TimeoutError) {
       timedOut.add(path);
       abortPlugin(path, 'its load took too long');
-      const plog = createLogger(path, 'plugin');
       plog.error(`Not loaded: ${error.message}. Its code may keep running until the bot restarts`);
       // The race already handled the promise: without this, a failure after the timeout leaves no trace.
       run?.catch((late) => plog.error('Loading failed after the bot stopped waiting', late));
@@ -250,7 +247,7 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
     // Its factory may have started something before failing.
     abortPlugin(path, "it wasn't loaded");
     forgetSettings(meta.id);
-    createLogger(path, 'plugin').error('Failed to load plugin', error);
+    plog.error('Failed to load plugin', error);
     return { reason: `failed to load: ${error instanceof Error ? error.message : String(error)}` };
   }
 }
@@ -264,7 +261,6 @@ export function missingMessage(meta: PluginMeta) {
   return missingText(meta, keys, groups);
 }
 
-/** Add a prepared plugin's commands (mounted under !root / !admin when role-gated) and list it as loaded. */
 /**
  * The bot's copy of a plugin's command tree, each level labelled as the plugin's. Fields the bot works out
  * (BotCommand) are dropped from what the plugin wrote: only the bot sets them.
@@ -279,6 +275,7 @@ function adopt(command: Command, path: string): BotCommand {
   };
 }
 
+/** Add a prepared plugin's commands (mounted under !root / !admin when role-gated) and list it as loaded. */
 function register({ folder, meta, ...prepared }: Prepared) {
   const { path } = folder;
   // The plugin's default cooldown applies to its top-level commands (subcommands inherit theirs).
@@ -330,14 +327,12 @@ export async function loadPlugins() {
     log.warn(
       `SAFE MODE (${safeModeReason}): no plugins are loaded. Disable the one causing trouble, then restart${safeModeReason === 'BITBOT_SAFE_MODE=true' ? ' without BITBOT_SAFE_MODE' : ''}.`,
     );
-    startupWarnings.push(`SAFE MODE: no plugins are loaded (${safeModeReason}).`);
     return;
   }
   // Every plugin's fluxer.js range is checked against this; if it can't be read, none load (version.ts).
   if (valid(build.fluxer) === null) {
     const why = `Couldn't read the installed fluxer.js version ("${build.fluxer}"): no plugin can be checked against it, so none load. Reinstall the bot's dependencies.`;
     log.error(why);
-    startupWarnings.push(why);
   }
   const folders = await findPluginFolders().catch((error) => {
     log.warn("Can't read the plugin folders; starting without plugins", { error: String(error) });
@@ -400,7 +395,7 @@ export async function loadPlugins() {
   // Roles in permissions.yaml that neither the core nor any plugin present (enabled or not) declares:
   // most likely a typo, which would silently grant nothing.
   const unknown = unknownRoles(folders.flatMap((f) => f.meta?.roles ?? []));
-  if (unknown.length) startupWarnings.push(`permissions.yaml has role(s) nothing declares (typo?): ${unknown.join(', ')}`);
+  if (unknown.length) log.warn(`permissions.yaml has role(s) nothing declares (typo?): ${unknown.join(', ')}`);
 }
 
 /** The reason a stopped plugin isn't loaded (shown by list and info). */
@@ -464,9 +459,6 @@ async function doLoadLate(folder: PluginFolder, client: Client): Promise<LateFai
   await runSetup(loaded, client);
   return null;
 }
-
-/** Problems found while loading, repeated once connected so they reach the log channel. */
-export const startupWarnings: string[] = [];
 
 /** Run each plugin's setup hook. Call once, after the first Ready. One plugin failing doesn't stop the others. */
 export async function startPlugins(client: Client) {

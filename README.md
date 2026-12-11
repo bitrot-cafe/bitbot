@@ -157,7 +157,8 @@ available ones on one line) and can:
 | `!admin plugins stop <plugin>` | After ✅, restart the bot without it (in every guild) until it's started again. One that isn't running is just marked stopped |
 
 A stopped plugin stays enabled and isn't loaded at startup; `disable` clears it. A plugin root protected is
-root's to start, stop and configure (`!admin config set`/`unset` on its settings). The crash guard always
+root's to start, stop and configure (`!admin config set`/`unset` on its settings); its own commands are
+unaffected (a plugin makes one root-only with `requiredRole: 'root'`, even inside an admin group). The crash guard always
 *disables* a plugin that keeps crashing the bot, so only root brings it back.
 
 **Repo folder names** come from the URL: `<host>-<owner>-<repo>`, lower case letters and digits only in each
