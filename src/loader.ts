@@ -23,7 +23,7 @@ import {
   requiredRolesOf,
   type LoadedPlugin,
 } from './registry.js';
-import { enabledPaths, findPluginFolders, type PluginFolder } from './repos.js';
+import { enabledPlugins, findPluginFolders, stoppedPlugins, type PluginFolder } from './repos.js';
 import { BUILTIN_ROLES, unknownRoles } from './roles.js';
 import { defineSettings, forgetSettings } from './settings.js';
 import { checkApiVersion, checkFluxerRange } from './version.js';
@@ -316,19 +316,25 @@ export async function loadPlugins() {
     log.warn("Can't read the plugin folders; starting without plugins", { error: String(error) });
     return [];
   });
-  const enabled = await enabledPaths().catch((error) => {
+  // Enabled plugins with their stopped marks, in one read: if it fails, nothing loads.
+  const enabled = await enabledPlugins().catch((error) => {
     log.error("Can't read the enabled plugins from the database; starting without plugins", error);
-    return new Set<string>();
+    return new Map<string, null>();
   });
   const off = (path: string, reason: string, title?: string, waiting = false) => {
     if (waiting) createLogger(path, 'plugin').warn(`Not loaded yet: ${reason}`);
     else createLogger(path, 'plugin').error(`Not loaded: ${reason}`);
     disabledPlugins.push({ path, title, reason });
   };
-  for (const path of enabled) {
-    if (!folders.some((f) => f.path === path)) off(path, 'enabled, but not found (removed from disk?)');
+  // Stopped by an admin: enabled, but left out (and not in the clash and duplicate checks).
+  const stopped = (path: string) => !!enabled.get(path);
+  for (const path of enabled.keys()) {
+    if (stopped(path)) {
+      log.info(`Not loading ${path}: it's stopped`);
+      disabledPlugins.push({ path, title: folders.find((f) => f.path === path)?.title, reason: STOPPED });
+    } else if (!folders.some((f) => f.path === path)) off(path, 'enabled, but not found (removed from disk?)');
   }
-  const toLoad = folders.filter((f) => enabled.has(f.path));
+  const toLoad = folders.filter((f) => enabled.has(f.path) && !stopped(f.path));
   const duplicates = isDebug() ? new Map<string, string>() : findDuplicateIds(toLoad);
   const seen = new Set<string>();
 
@@ -370,6 +376,9 @@ export async function loadPlugins() {
   if (unknown.length) startupWarnings.push(`permissions.yaml has role(s) nothing declares (typo?): ${unknown.join(', ')}`);
 }
 
+/** The reason a stopped plugin isn't loaded (shown by list and info). */
+export const STOPPED = 'stopped by an admin';
+
 /** Every command path registered now, plugins' and aliases included: "help", "admin access", ... */
 const registeredPaths = () => pathsIn(() => true);
 
@@ -393,6 +402,11 @@ export function loadLate(folder: PluginFolder, client: Client): Promise<LateFail
 
 async function doLoadLate(folder: PluginFolder, client: Client): Promise<LateFailure | null> {
   if (plugins.some((p) => p.path === folder.path)) return null;
+  // Stopped by an admin: only `admin plugins start` (which clears the mark first) loads it, whatever asks.
+  if ((await stoppedPlugins()).has(folder.path)) {
+    awaitingApproval.delete(folder.path);
+    return { reason: `it's stopped: \`${coreSettings.prefix()}admin plugins start ${folder.path}\` loads it` };
+  }
   if (safeMode) return { reason: `safe mode is on (${safeModeReason}): it loads at the next normal start` };
   const failed = (f: LateFailure) => {
     // What list and approve show from now on.

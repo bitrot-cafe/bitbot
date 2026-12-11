@@ -139,12 +139,18 @@ export async function findPluginFolders(): Promise<PluginFolder[]> {
  * Find a plugin by path ("gh-bitrotcafe-bitbotplugins/whoami"), id ("whoami") or folder name, if that's unambiguous.
  * Throws a readable reason.
  */
-export async function findPlugin(query: string, folders?: PluginFolder[], prefix = coreSettings.prefix()): Promise<PluginFolder> {
+export async function findPlugin(
+  query: string,
+  folders?: PluginFolder[],
+  prefix = coreSettings.prefix(),
+  /** The command that lists plugins, for "no plugin" (admins can't run root's). */
+  listCommand = 'root plugins list',
+): Promise<PluginFolder> {
   const all = folders ?? (await findPluginFolders());
   const exact = all.find((f) => f.path === query);
   if (exact) return exact;
   const matches = all.filter((f) => f.id === query || f.path.split('/').pop() === query);
-  if (matches.length === 0) throw new Error(`no plugin ${code(query)} (see \`${prefix}root plugins list\`)`);
+  if (matches.length === 0) throw new Error(`no plugin ${code(query)} (see \`${prefix}${listCommand}\`)`);
   if (matches.length > 1) throw new Error(`${code(query)} matches ${matches.map((m) => code(m.path)).join(', ')}; use the path`);
   return matches[0]!;
 }
@@ -159,6 +165,54 @@ export async function enabledPaths(): Promise<Set<string>> {
 }
 
 const now = () => new Date().toISOString();
+
+export type Stopped = { at: string; by: string | null };
+
+/**
+ * Every enabled plugin, with its stopped mark (null if it isn't stopped). One read, so startup can't see
+ * "enabled" and miss "stopped".
+ */
+export async function enabledPlugins(): Promise<Map<string, Stopped | null>> {
+  const rows = await db().selectFrom('plugins_enabled').select(['path', 'stopped_at', 'stopped_by']).execute();
+  return new Map(rows.map((r) => [r.path, r.stopped_at === null ? null : { at: r.stopped_at, by: r.stopped_by }]));
+}
+
+/** Enabled plugins an admin stopped (enabled, not loaded at startup), with who and when. */
+export async function stoppedPlugins(): Promise<Map<string, Stopped>> {
+  const stopped = new Map<string, Stopped>();
+  for (const [path, mark] of await enabledPlugins()) if (mark) stopped.set(path, mark);
+  return stopped;
+}
+
+/** Mark an enabled plugin stopped (`by`), or clear it (null). False if it isn't enabled. */
+export async function setStopped(path: string, by: string | null): Promise<boolean> {
+  const result = await db()
+    .updateTable('plugins_enabled')
+    .set(by === null ? { stopped_at: null, stopped_by: null } : { stopped_at: now(), stopped_by: by })
+    .where('path', '=', path)
+    .executeTakeFirst();
+  return Number(result.numUpdatedRows) > 0;
+}
+
+/** Ids of the plugins root protected (only root starts, stops or configures them). */
+export async function protectedIds(): Promise<Set<string>> {
+  return new Set((await db().selectFrom('plugins_protected').select('id').execute()).map((r) => r.id));
+}
+
+/** Protect a plugin id (`by`), or unprotect it (null). False if nothing changed. */
+export async function setProtected(id: string, by: string | null): Promise<boolean> {
+  if (by === null) {
+    const result = await db().deleteFrom('plugins_protected').where('id', '=', id).executeTakeFirst();
+    return Number(result.numDeletedRows) > 0;
+  }
+  if ((await protectedIds()).has(id)) return false;
+  await db()
+    .insertInto('plugins_protected')
+    .values({ id, protected_at: now(), protected_by: by })
+    .onConflict((oc) => oc.column('id').doNothing())
+    .execute();
+  return true;
+}
 
 async function setRepo(row: RepoRow, by: string | null) {
   await db()

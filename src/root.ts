@@ -6,6 +6,7 @@ import { loadLate } from './loader.js';
 import { confirm } from './confirm.js';
 import { chunk, paginate } from './paginate.js';
 import { approve, depsState, describeDeps, isApproved } from './deps.js';
+import { stateOf } from './operate.js';
 import { safeMode, safeModeReason } from './config.js';
 import { coreSettings } from './core-settings.js';
 import { usageLine, writeHelpPage } from './help.js';
@@ -14,6 +15,7 @@ import { createLogger, isDebug, setDebug } from './logger.js';
 import { permissionLabel } from './permissions.js';
 import type { Command } from './plugin.js';
 import { disabledPlugins, leaves, plugins, type Module } from './registry.js';
+import { STOPPED } from './loader.js';
 import {
   abortAdd,
   applyUpdates,
@@ -25,8 +27,11 @@ import {
   finishAdd,
   listRepos,
   previewUpdates,
+  protectedIds,
   removeRepo,
   repoRows,
+  setProtected,
+  stoppedPlugins,
   startAdd,
   type PendingUpdate,
   type PluginFolder,
@@ -81,6 +86,8 @@ const compatOf = (f: PluginFolder) => ({ path: f.path, api: f.meta?.api, fluxer:
 /** `list` sections, in display order, with the words that pick one. */
 const SECTIONS = [
   { key: 'loaded', title: 'Loaded', words: ['loaded'] },
+  // Enabled, and stopped by an admin (!admin plugins stop).
+  { key: 'stopped', title: 'Stopped', words: ['stopped'] },
   // Enabled, but not loaded: refused (clash, incompatible, broken), waiting for approval, or missing.
   { key: 'failed', title: 'Failed', words: ['failed'] },
   { key: 'available', title: 'Available', words: ['available'] },
@@ -90,8 +97,8 @@ const LIST_PAGE_SIZE = 10;
 
 const pluginsList: Command = {
   name: 'list',
-  description: 'Every plugin the bot can see, by state: loaded, failed (enabled but not loaded, and why), available.',
-  usage: '[loaded | failed | available] [page]',
+  description: 'Every plugin the bot can see, by state: loaded, stopped, failed (enabled but not loaded, and why), available.',
+  usage: '[loaded | stopped | failed | available] [page]',
   botPermissions: ['EmbedLinks'],
   run: async (ctx) => {
     const args = ctx.args;
@@ -103,14 +110,15 @@ const pluginsList: Command = {
       else if (/^\d+$/.test(arg) && Number(arg) > 0) start = Number(arg) - 1;
       else return ctx.usage();
     }
-    const [folders, enabled] = await Promise.all([findPluginFolders(), enabledPaths()]);
+    const [folders, enabled, stopped, prot] = await Promise.all([findPluginFolders(), enabledPaths(), stoppedPlugins(), protectedIds()]);
     const loaded = new Map(plugins.map((p) => [p.path, p]));
-    const reasons = new Map(disabledPlugins.map((d) => [d.path, d.reason]));
+    const reasons = new Map(disabledPlugins.filter((d) => d.reason !== STOPPED).map((d) => [d.path, d.reason]));
     // Reasons can be long; `info` has the full text.
     const short = (text: string) => clip(text, 120);
     const entries: { section: SectionKey; text: string }[] = [];
     for (const f of [...folders].sort((x, y) => x.path.localeCompare(y.path))) {
-      const name = `\`${f.path}\`${f.title && f.title !== f.path.split('/').pop() ? ` (${f.title})` : ''}`;
+      const shield = f.id && prot.has(f.id) ? '🛡️ ' : '';
+      const name = `${shield}\`${f.path}\`${f.title && f.title !== f.path.split('/').pop() ? ` (${f.title})` : ''}`;
       const running = loaded.get(f.path);
       // The version that's running; the folder may have changed (or broken) since.
       if (running)
@@ -118,12 +126,13 @@ const pluginsList: Command = {
           section: 'loaded',
           text: `🟢 ${name} v${running.meta.version}${f.problem ? ` · ⚠️ on disk now: ${short(f.problem)}` : ''}`,
         });
+      else if (stopped.has(f.path)) entries.push({ section: 'stopped', text: `⚫ ${name}` });
       else if (enabled.has(f.path))
         entries.push({
           section: 'failed',
           text: `🔴 ${name}: ${short(reasons.get(f.path) ?? (safeMode ? 'not loaded: safe mode' : 'enabled; restart to load it'))}`,
         });
-      else entries.push({ section: 'available', text: `🔵 ${name}${f.problem ? `: ${short(f.problem)}` : ''}` });
+      else entries.push({ section: 'available', text: `⚪ ${name}${f.problem ? `: ${short(f.problem)}` : ''}` });
     }
     for (const path of [...enabled].filter((path) => !folders.some((f) => f.path === path)).sort()) {
       entries.push({ section: 'failed', text: `🔴 \`${path}\`: enabled, but not found` });
@@ -135,7 +144,7 @@ const pluginsList: Command = {
       number
     >;
     const pages = chunk(shown, LIST_PAGE_SIZE);
-    const legend = '🟢 loaded · 🔴 failed · 🔵 available';
+    const legend = '🟢 loaded · ⚫ stopped · 🔴 failed · ⚪ available · 🛡️ protected';
 
     const render = (page: number, reactions: boolean) => {
       let text = safeMode
@@ -154,7 +163,9 @@ const pluginsList: Command = {
             ? `\n⬅️ previous · ➡️ next (page ${page + 1}/${pages.length})`
             : `\npage ${page + 1}/${pages.length} · ${ctx.prefix}root plugins list ${only ? `${only} ` : ''}<page>`;
       return new EmbedBuilder()
-        .setTitle(`Plugins: ${counts.loaded} loaded${counts.failed ? `, ${counts.failed} failed` : ''}`)
+        .setTitle(
+          `Plugins: ${counts.loaded} loaded${counts.failed ? `, ${counts.failed} failed` : ''}${counts.stopped ? `, ${counts.stopped} stopped` : ''}`,
+        )
         .setDescription(text.trim())
         .setFooter({ text: `${legend} · ${ctx.prefix}root plugins info <plugin>${paging}` });
     };
@@ -184,11 +195,10 @@ const pluginsInfo: Command = {
       : folder.source === 'builtin'
         ? 'built in'
         : 'local folder';
-    const state = loaded
-      ? 'loaded'
-      : (await enabledPaths()).has(folder.path)
-        ? `failed: ${disabledPlugins.find((d) => d.path === folder.path)?.reason ?? 'restart to load it'}`
-        : 'not enabled';
+    const isProtected = !!folder.id && (await protectedIds()).has(folder.id);
+    const state = (await enabledPaths()).has(folder.path)
+      ? stateOf(folder.path, { stopped: (await stoppedPlugins()).get(folder.path), isProtected })
+      : `not enabled${isProtected ? ' · 🛡️ protected' : ''}`;
     const embed = new EmbedBuilder()
       .setTitle(folder.title ?? folder.path)
       .setDescription(clip(meta?.description ?? folder.problem ?? '', 1000) || null)
@@ -255,11 +265,11 @@ const repos: Command = {
     if (!list.length) return ctx.reply(`No plugin repos. Add one with \`${ctx.prefix}root plugins add <https-url> [ref]\`.`);
     const embed = new EmbedBuilder()
       .setTitle(`Plugin repos: ${list.length}`)
-      .setFooter({ text: `🟢 enabled · 🔵 available · ${ctx.prefix}root plugins enable <plugin>` });
+      .setFooter({ text: `🟢 enabled · ⚪ available · ${ctx.prefix}root plugins enable <plugin>` });
     // One field per repo (an embed has at most 25; a field value holds 1024 characters).
     for (const r of list.slice(0, 25)) {
       const plugins = r.plugins.length
-        ? r.plugins.map((p) => `${enabled.has(p.path) ? '🟢' : '🔵'} \`${p.path}\``).join('\n')
+        ? r.plugins.map((p) => `${enabled.has(p.path) ? '🟢' : '⚪'} \`${p.path}\``).join('\n')
         : 'no plugins';
       const value = `${r.url}\n${plugins}`;
       embed.addFields({
@@ -391,8 +401,25 @@ const approveCmd: Command = {
     const deps = await depsState(folder);
     if (deps.state === 'problem') return ctx.reply(`\`${folder.path}\` can't be installed: ${deps.problem}.`);
     if (deps.state !== 'approve') return ctx.reply(`\`${folder.path}\` has nothing waiting for approval.`);
-    const { ok, prompt } = await confirm(ctx, `${describeDeps(folder.path, deps.info)}\nApprove, install, and load \`${folder.path}\`?`);
+    // Stopped by an admin: approve only; it installs and loads when it's started.
+    const stopped = (await stoppedPlugins()).has(folder.path);
+    const { ok, prompt } = await confirm(
+      ctx,
+      `${describeDeps(folder.path, deps.info)}\n${stopped ? `Approve them? \`${folder.path}\` is stopped, so it loads when it's started.` : `Approve, install, and load \`${folder.path}\`?`}`,
+    );
     if (!ok) return prompt.edit({ content: 'Cancelled; nothing changed.' });
+    if (stopped) {
+      await approve(folder.path, deps.info.lockHash, who(ctx));
+      await record(ctx, 'plugin.approve', folder.path, {
+        lockHash: deps.info.lockHash,
+        packages: deps.info.total,
+        scripts: deps.info.allowed,
+      });
+      log.notice(`Dependencies of ${folder.path} approved by ${who(ctx)} (stopped, not loaded)`);
+      return prompt.edit({
+        content: `Approved. \`${folder.path}\` is stopped: \`${ctx.prefix}admin plugins start ${folder.path}\` loads it.`,
+      });
+    }
     await prompt.edit({ content: `Installing \`${folder.path}\`…` });
     const failed = await approveAndLoad(folder, deps.info, ctx.user, ctx.client);
     await prompt.edit({
@@ -435,6 +462,42 @@ const disable: Command = {
     await restart(`plugin ${path} disabled`);
   },
 };
+
+/** protect / unprotect: one command each, the same lookup. */
+function protection(on: boolean): Command {
+  return {
+    name: on ? 'protect' : 'unprotect',
+    description: on
+      ? 'Make a plugin root-only to start, stop and configure (by its id: it stays protected across disable, enable and re-adds).'
+      : 'Let admins start, stop and configure a protected plugin again.',
+    options: [{ name: 'plugin', type: 'string', description: 'The plugin (id, folder name or path)' }],
+    run: async (ctx) => {
+      const query = ctx.options.plugin as string;
+      const ids = await protectedIds();
+      let id: string | undefined;
+      // Unprotect also takes a protected id with no plugin folder (removed from disk, repo gone).
+      if (!on && ids.has(query)) id = query;
+      else {
+        try {
+          id = (await findPlugin(query, undefined, ctx.prefix)).id;
+        } catch (error) {
+          return ctx.reply(`Can't ${on ? 'protect' : 'unprotect'} it: ${(error as Error).message}`);
+        }
+        if (!id) return ctx.reply(`Can't ${on ? 'protect' : 'unprotect'} it: its package.json can't be read, so it has no id.`);
+      }
+      if (!(await setProtected(id, on ? who(ctx) : null))) {
+        return ctx.reply(`${code(id)} ${on ? 'is already' : "isn't"} protected.`);
+      }
+      await record(ctx, on ? 'plugin.protect' : 'plugin.unprotect', id);
+      log.notice(`Plugin ${id} ${on ? 'protected' : 'unprotected'} by ${who(ctx)}`);
+      return ctx.reply(
+        on
+          ? `Protected ${code(id)}: only bot root can start, stop or configure it now.`
+          : `Unprotected ${code(id)}: bot admins can start, stop and configure it again.`,
+      );
+    },
+  };
+}
 
 const remove: Command = {
   name: 'remove',
@@ -586,7 +649,7 @@ export const rootGroup: Command = {
     {
       name: 'plugins',
       description: 'Inspect, enable and disable plugins; manage plugin repos.',
-      subcommands: [pluginsList, pluginsInfo, repos, add, enable, approveCmd, disable, update, remove],
+      subcommands: [pluginsList, pluginsInfo, repos, add, enable, approveCmd, disable, update, remove, protection(true), protection(false)],
     },
     restartCmd,
     debug,

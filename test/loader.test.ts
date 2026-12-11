@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import type { Client } from '@fluxerjs/core';
 
 // See repos.test.ts: BITBOT_PLUGINS_DIR first, then dynamic imports.
@@ -14,6 +14,19 @@ const { pluginFromStack } = await import('../src/guard.js');
 const { scopes } = await import('../src/settings.js');
 const { setDebug } = await import('../src/logger.js');
 const { disabledPlugins, plugins, resolveCommand } = await import('../src/registry.js');
+
+const { migrate, openDb, setDb } = await import('../src/db/index.js');
+
+// loadLate reads the stopped marks (an empty allowlist here).
+const db = openDb('sqlite::memory:');
+before(async () => {
+  await migrate(db);
+  setDb(db);
+});
+after(async () => {
+  setDb(null);
+  await db.destroy();
+});
 
 const client = {} as Client;
 /** A local plugin providing `command`; its setup counts its runs in globalThis. */

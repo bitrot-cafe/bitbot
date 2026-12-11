@@ -5,6 +5,8 @@ import { recentAudit } from './audit.js';
 import { createLogger } from './logger.js';
 import type { Command } from './plugin.js';
 import { plugins, type Module } from './registry.js';
+import { pluginsGroup, protectionRefusal } from './operate.js';
+import { protectedIds } from './repos.js';
 import { hasRole } from './roles.js';
 import { definitionsOf, describeScope, missingRequired, resolve, scopes, setSetting, unsetSetting } from './settings.js';
 import { setStatusTemplate } from './status.js';
@@ -37,11 +39,16 @@ const status: Command = {
   },
 };
 
-/** Root-only settings (immunity: an admin can't change what's reserved for root). Throws a readable reason. */
+/**
+ * Root-only settings (immunity: an admin can't change what's reserved for root), and every setting of a
+ * plugin root protected. Throws a readable reason.
+ */
 async function checkRootOnly(ctx: { user: Parameters<typeof hasRole>[0] }, scope: string, key: string) {
   if (definitionsOf(scope)[key]?.rootOnly && !(await hasRole(ctx.user, 'root'))) {
     throw new Error(`${scope}.${key} can only be changed by bot root`);
   }
+  const refusal = scope === 'core' ? null : await protectionRefusal(ctx.user, scope, 'change its settings');
+  if (refusal) throw new Error(refusal);
 }
 
 /** A scope's title: "<bot name>'s global settings" for core, else its plugin's (if loaded and not just its id). */
@@ -58,16 +65,17 @@ const config: Command = {
   botPermissions: ['EmbedLinks'],
   run: async (ctx) => {
     const [scope] = ctx.args;
+    const prot = await protectedIds();
     if (!scope) {
       const all = scopes();
-      const embed = new EmbedBuilder()
-        .setTitle(`Settings: ${all.length} scope${all.length === 1 ? '' : 's'}`)
-        .setFooter({ text: `${ctx.prefix}admin config <scope> for details` });
+      const embed = new EmbedBuilder().setTitle(`Settings: ${all.length} scope${all.length === 1 ? '' : 's'}`).setFooter({
+        text: `${all.some((x) => prot.has(x)) ? '🛡️ protected: root only · ' : ''}${ctx.prefix}admin config <scope> for details`,
+      });
       // One line per scope, a blank line apart (Fluxer packs fields, and dense lines, with no gap). Plugins
       // without settings are listed together at the end.
       const label = (s: string) => {
         const title = scopeTitle(s, ctx.client);
-        return `**${s}**${title ? ` (${clip(title, 100)})` : ''}`;
+        return `${prot.has(s) ? '🛡️ ' : ''}**${s}**${title ? ` (${clip(title, 100)})` : ''}`;
       };
       const withSettings = all.filter((s) => describeScope(s).length);
       const without = all.filter((s) => !describeScope(s).length);
@@ -114,6 +122,7 @@ const config: Command = {
     }
     const notes = [
       missing ? `⚠️ ${missing} required setting${missing === 1 ? '' : 's'} not set` : '',
+      prot.has(scope) ? '🛡️ Protected: only bot root can change these.' : '',
       blocks.length < settings.length ? `Showing ${blocks.length} of ${settings.length}.` : '',
       settings.length ? '' : 'This scope has no settings.',
     ].filter(Boolean);
@@ -202,9 +211,9 @@ const auditCmd: Command = {
 /** The !admin group. Exported so plugins' admin commands can be mounted under it. */
 export const adminGroup: Command = {
   name: 'admin',
-  description: 'Bot administration: settings, status, audit log.',
+  description: 'Bot administration: settings, status, audit log, running plugins.',
   requiredRole: 'admin',
-  subcommands: [config, status, auditCmd],
+  subcommands: [config, status, auditCmd, pluginsGroup],
 };
 
 export const adminModule: Module = {

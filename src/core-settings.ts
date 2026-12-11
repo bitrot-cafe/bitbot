@@ -38,6 +38,13 @@ export const coreSettingProblems = defineSettings('core', {
     perGuild: true,
     pattern: 'ask|fix|refuse',
   },
+  plugins_list: {
+    type: 'string',
+    description: 'How admin plugins lists plugins: full (one line each) or brief (the available ones on one line).',
+    default: 'full',
+    env: false,
+    pattern: 'full|brief',
+  },
   status: {
     type: 'string',
     description: 'Bot status text. Placeholders: {prefix}, {guilds}.',
@@ -73,6 +80,8 @@ export const coreSettings = {
   cooldown: (guildId?: string | null) => Math.max(0, getSetting<number>('core', 'cooldown', guildId ?? '') ?? 5),
   /** What to do with phone punctuation in a command's options (options.ts). */
   punctuation: (guildId?: string | null) => (getSetting<string>('core', 'punctuation', guildId ?? '') ?? 'ask') as 'ask' | 'fix' | 'refuse',
+  /** How `admin plugins` shows the available plugins (operate.ts). */
+  pluginsList: () => (getSetting<string>('core', 'plugins_list') ?? 'full') as 'full' | 'brief',
   status: () => getSetting<string>('core', 'status') ?? '',
   logChannel: () => getSetting<string>('core', 'log_channel') ?? '',
   debug: () => getSetting<boolean>('core', 'debug') ?? false,

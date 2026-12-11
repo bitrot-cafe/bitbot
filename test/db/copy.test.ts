@@ -26,6 +26,8 @@ const rowsOf = async (url: string) => {
       audit_log: await db.selectFrom('audit_log').selectAll().orderBy('id').execute(),
       guilds: await db.selectFrom('guilds').selectAll().orderBy('guild_id').execute(),
       timers: await db.selectFrom('timers').selectAll().orderBy('key').execute(),
+      plugins_enabled: await db.selectFrom('plugins_enabled').selectAll().orderBy('path').execute(),
+      plugins_protected: await db.selectFrom('plugins_protected').selectAll().orderBy('id').execute(),
     };
   } finally {
     await db.destroy();
@@ -35,7 +37,7 @@ const rowsOf = async (url: string) => {
 test(`round trip: sqlite → ${pgUrl ? 'postgres' : 'sqlite'} → sqlite keeps every row`, async () => {
   if (pgUrl) {
     const pg = openDb(pgUrl);
-    await sql`drop table if exists settings, kv, audit_log, guilds, timers, plugin_repos, plugins_enabled, plugin_approvals, kysely_migration, kysely_migration_lock cascade`.execute(
+    await sql`drop table if exists settings, kv, audit_log, guilds, timers, plugin_repos, plugins_enabled, plugin_approvals, plugins_protected, kysely_migration, kysely_migration_lock cascade`.execute(
       pg,
     );
     await pg.destroy();
@@ -96,6 +98,14 @@ test(`round trip: sqlite → ${pgUrl ? 'postgres' : 'sqlite'} → sqlite keeps e
     .insertInto('guilds')
     .values({ guild_id: '1000000000000000001', name: 'Central', joined_at: 'then', left_at: '', updated_at: 'now' })
     .execute();
+  await src
+    .insertInto('plugins_enabled')
+    .values([
+      { path: 'builtin/ping', enabled_at: 'then', enabled_by: null },
+      { path: 'local/lotto', enabled_at: 'then', enabled_by: 'yalc (1)', stopped_at: 'now', stopped_by: 'admin (2)' },
+    ])
+    .execute();
+  await src.insertInto('plugins_protected').values({ id: 'lotto', protected_at: 'now', protected_by: 'yalc (1)' }).execute();
   await src.destroy();
 
   const silent = () => {};
@@ -106,8 +116,9 @@ test(`round trip: sqlite → ${pgUrl ? 'postgres' : 'sqlite'} → sqlite keeps e
     guilds: 1,
     timers: 1,
     plugin_repos: 0,
-    plugins_enabled: 0,
+    plugins_enabled: 2,
     plugin_approvals: 0,
+    plugins_protected: 1,
   });
   assert.deepEqual(await copyDatabase(middle, sqliteB, silent), {
     settings: 1200,
@@ -116,8 +127,9 @@ test(`round trip: sqlite → ${pgUrl ? 'postgres' : 'sqlite'} → sqlite keeps e
     guilds: 1,
     timers: 1,
     plugin_repos: 0,
-    plugins_enabled: 0,
+    plugins_enabled: 2,
     plugin_approvals: 0,
+    plugins_protected: 1,
   });
   assert.deepEqual(await rowsOf(sqliteB), await rowsOf(sqliteA));
 

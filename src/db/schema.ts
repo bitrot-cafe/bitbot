@@ -98,6 +98,16 @@ export type PluginsEnabledTable = {
   path: string;
   enabled_at: string;
   enabled_by: string | null;
+  /** Set while an admin has it stopped (0003): enabled, but not loaded at startup. */
+  stopped_at: string | null;
+  stopped_by: string | null;
+};
+
+/** Plugins root protected (0003), by id (bitbot.id): only root may start, stop or configure them. */
+export type PluginsProtectedTable = {
+  id: string;
+  protected_at: string;
+  protected_by: string | null;
 };
 
 /** Dependency installs root approved (0002): asked again only when the plugin's lockfile changes. */
@@ -118,6 +128,7 @@ export type Database = {
   plugin_repos: PluginReposTable;
   plugins_enabled: PluginsEnabledTable;
   plugin_approvals: PluginApprovalsTable;
+  plugins_protected: PluginsProtectedTable;
 };
 
 /** Tables holding data (copied by db:copy), in dependency order. */
@@ -130,4 +141,5 @@ export const DATA_TABLES = [
   'plugin_repos',
   'plugins_enabled',
   'plugin_approvals',
+  'plugins_protected',
 ] as const satisfies readonly (keyof Database)[];

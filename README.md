@@ -41,6 +41,7 @@ The prefix is `!` by default (choosing one per guild: coming), and mentioning th
 | `!admin config …` | admin | Settings (see below) |
 | `!admin status <text\|reset>` | admin | Set the bot status |
 | `!admin audit [count]` | admin | Who changed what, newest first |
+| `!admin plugins [start\|stop <plugin>]` | admin | Every plugin and its state; start or stop an enabled one (see below) |
 | `!root plugins …` | root | Install, enable, update and remove plugins (see below) |
 | `!root restart` | root | Restart the bot |
 | `!root debug [on\|off]` | root | Debug mode: debug logs, error details in replies, plugin guardrails off |
@@ -125,7 +126,7 @@ As bot root:
 
 | Command | What it does |
 |---|---|
-| `!root plugins list [loaded \| failed \| available] [page]` | Every plugin by state: 🟢 loaded, 🔴 failed (enabled but not loaded, and why), 🔵 available. Pages of 10, turned with ⬅️/➡️ |
+| `!root plugins list [loaded \| stopped \| failed \| available] [page]` | Every plugin by state: 🟢 loaded, ⚫ stopped, 🔴 failed (enabled but not loaded, and why), ⚪ available; 🛡️ marks protected ones. Pages of 10, turned with ⬅️/➡️ |
 | `!root plugins info <plugin>` | Details: version, API, settings, dependencies, commands |
 | `!root plugins enable <plugin>` | Opt a plugin in after ✅ (approving its dependencies), and load it **without a restart** |
 | `!root plugins disable <plugin>` | Opt it out after ✅ (its data is kept); restarts |
@@ -134,8 +135,22 @@ As bot root:
 | `!root plugins update [repo]` | Fetch, show the new commits (and changed dependencies), apply after ✅; restarts |
 | `!root plugins remove <repo>` | Delete a repo and disable its plugins (their data is kept), after ✅; restarts |
 | `!root plugins repos` | Managed repos, their commits and plugins |
+| `!root plugins protect <plugin>` / `unprotect <plugin>` | Make starting, stopping and configuring it root-only (by its id: kept across disable, enable and re-adds) |
 
 `<plugin>` is a path (`gh-bitrotcafe-bitbotplugins/whoami`), the plugin's id (`whoami`) or its folder name.
+
+**Root decides what code may run; admins operate it.** Bot admins see every plugin with `!admin plugins`
+(🟢 running, ⚫ stopped, 🔴 failed and why, ⚪ available; 🛡️ protected; `core.plugins_list` = `brief` puts the
+available ones on one line) and can:
+
+| Command | What it does |
+|---|---|
+| `!admin plugins start <plugin>` | Load an enabled plugin that isn't running (stopped, or not loaded earlier), **without a restart**. Every check still applies: dependencies root hasn't approved wait for root |
+| `!admin plugins stop <plugin>` | After ✅, restart the bot without it (in every guild) until it's started again. One that isn't running is just marked stopped |
+
+A stopped plugin stays enabled and isn't loaded at startup; `disable` clears it. A plugin root protected is
+root's to start, stop and configure (`!admin config set`/`unset` on its settings). The crash guard always
+*disables* a plugin that keeps crashing the bot, so only root brings it back.
 
 **Repo folder names** come from the URL: `<host>-<owner>-<repo>`, lower case letters and digits only in each
 part (at most 12, 16 and 24 characters). `https://github.com/bitrot-cafe/bitbot-plugins` becomes

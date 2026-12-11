@@ -127,7 +127,8 @@ copies in one transaction, and checks row counts.
 Bot root can make the bot download and run code from any HTTPS git repo, and plugins run with the bot's
 token, its secrets and its database. Give root only to people who already have access to the host, and only
 add repos you trust. Every add, update, remove and restart is posted to the log channel and recorded in the
-audit log (`!admin audit`). Admins can't install code or change root-only settings. `permissions.yaml` is
+audit log (`!admin audit`). Admins can't install code or change root-only settings; they can start and stop enabled plugins (a stop restarts
+the bot), except ones root protected. `permissions.yaml` is
 mounted read-only, so nothing in chat can change who holds a role.
 
 ## SELinux
