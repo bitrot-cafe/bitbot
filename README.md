@@ -80,7 +80,7 @@ roles:
 ## Settings, secrets and the database
 
 - **Bootstrap settings** are read from the environment at startup and can't be changed from chat: the
-  token, `BITBOT_INSTANCE`, `BITBOT_DATABASE_URL`, `BITBOT_PLUGINS_DIR`, `BITBOT_PERMISSIONS_FILE`, `BITBOT_SAFE_MODE`,
+  token, `BITBOT_INSTANCE`, `BITBOT_DATABASE_URL`, `BITBOT_PLUGINS_DIR`, `BITBOT_CONFIG_DIR`, `BITBOT_PERMISSIONS_FILE`, `BITBOT_SAFE_MODE`,
   `BITBOT_AUTO_INSTALL_LOCAL_DEPS`. See `.env.example`.
   `BITBOT_PREFIX` is the default prefix; the prefix itself is a setting (`core.prefix`; per guild: coming).
 - **Everything else is a setting in the database**, changed from chat by bot admins (root-only settings by root):
@@ -88,7 +88,7 @@ roles:
   | Command | What it does |
   |---|---|
   | `!admin config` | Every scope (`core`, and each plugin with settings); ⚠️ marks missing required ones |
-  | `!admin config <scope>` | Each setting's value, where it comes from (env / set here / default) and what it does |
+  | `!admin config <scope>` | Each setting's value, where it comes from (env / config file / set here / default) and what it does |
   | `!admin config set <scope> <key> <value>` | Store a setting (logged to the log channel) |
   | `!admin config unset <scope> <key>` | Back to its default |
 
@@ -97,8 +97,16 @@ roles:
   environment as `BITBOT_<KEY>` (`BITBOT_LOG_CHANNEL`, `BITBOT_DEBUG`, ...; not `prefix` and `punctuation`):
   that **wins** over the database, and `!admin config` shows it as "env". Plugins never read the environment. `!admin status` and
   `!root debug` are stored too, so they survive restarts.
-- **Secrets** (tokens, passwords) never go in the database or chat. Set them in the environment, or better,
-  as a file: any variable `X` can be given as `X_FILE=/path` (how Docker/compose secrets work).
+- **Plugin config files:** `config/<id>.yaml` (`BITBOT_CONFIG_DIR`), created by the bot the first time it loads
+  a plugin with settings, never edited by it afterwards. A plugin's **secrets** go there. Any of its settings
+  can be **pinned** there too (uncomment the line): that wins over chat and can't be changed from it.
+  `!admin config` shows it as "config file". A plugin with a **required** setting that isn't set (in the file,
+  or with `!admin config set`) doesn't load; the reason names the setting and where to set it, and
+  `!admin plugins start <id>` loads it once it's set. Changes to the file apply at the plugin's next load.
+  When a plugin update changes its settings, the new template is written as `config/<id>.example.yaml`.
+- **Secrets** (tokens, passwords) never go in the database or chat. The core's come from the environment, or
+  better, a file: any variable `X` can be given as `X_FILE=/path` (how Docker/compose secrets work). A
+  plugin's go in its config file.
 - **Database:** SQLite by default (`data/bitbot.db`), which suits small communities; Postgres for large
   ones (`BITBOT_DATABASE_URL=postgres://…`). The schema is portable, so migrations run on both at startup and
   `db:copy` moves data between them (`pnpm db:copy --from <url> --to <url>` in a checkout; in the image,
@@ -229,14 +237,18 @@ A plugin is a folder with a `package.json` that has a `"bitbot"` object, and an 
 
 - `api` and `fluxer` (both required): the bot API version and the fluxer.js versions (a semver range) the
   plugin works with. See "Plugin API versions" below.
-- `id` (required): lower case letters, digits, `-`. It names the plugin's settings and data, so keep it
-  stable; a local dev copy and the published copy share it (only one can be enabled).
+- `id` (required): lower case letters, digits, `-`. It names the plugin's settings, data and config file
+  (`config/<id>.yaml`, secrets included), so keep it stable; a local dev copy and the published copy share
+  them (only one can be enabled). A different plugin with the same id, enabled later, gets them too.
 - `title`: display name (default: the id). `roles`: bot roles its commands use, so permissions.yaml can
   be checked for typos. `cooldown`: the default for its commands.
 - `config`: its settings, `{ key: { type, description, default?, required?, secret?, pattern?,
   perGuild?, restart?, rootOnly? } }` (types: string, number, boolean, id, url; a description is one line,
   at most 300 characters). They become `!admin config <id>`. Plugins don't read environment variables, so
-  there's no `env`. Mark tokens and passwords `secret: true`: they're never stored in the database.
+  there's no `env`. Mark tokens and passwords `secret: true`: they're only ever read from the plugin's
+  config file, never stored in the database or shown. `required: true`: the plugin doesn't load without a
+  value (not with `perGuild`).
+- `requireOneOf`: groups of settings of which at least one must be set, e.g. `[["lastfm_key", "listenbrainz_key"]]`.
 - `allowScripts`: dependencies whose install scripts may run. Leave it out unless one really needs it.
 
 **index.ts** default-exports a **factory**; the bot calls it with `bot`, its helper API. A plugin imports

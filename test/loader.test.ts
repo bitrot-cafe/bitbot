@@ -8,6 +8,7 @@ import type { Client } from '@fluxerjs/core';
 // See repos.test.ts: BITBOT_PLUGINS_DIR first, then dynamic imports.
 const root = await mkdtemp(join(tmpdir(), 'bitbot-loader-'));
 process.env.BITBOT_PLUGINS_DIR = root;
+process.env.BITBOT_CONFIG_DIR = `${process.env.BITBOT_PLUGINS_DIR}/config`; // never the checkout's config/
 const { loadLate, startPlugins, stopPlugins, timeouts } = await import('../src/loader.js');
 const { parseMeta } = await import('../src/plugin-meta.js');
 const { pluginFromStack } = await import('../src/guard.js');

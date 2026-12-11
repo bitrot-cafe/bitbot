@@ -8,5 +8,6 @@ dist
 plugins
 public
 data
+config
 secrets
 .tmp

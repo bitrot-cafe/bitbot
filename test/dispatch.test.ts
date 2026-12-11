@@ -8,6 +8,7 @@ import type { Command, CommandContext } from '../src/plugin.js';
 
 // See repos.test.ts: BITBOT_PLUGINS_DIR first, then dynamic imports.
 process.env.BITBOT_PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-dispatch-'));
+process.env.BITBOT_CONFIG_DIR = `${process.env.BITBOT_PLUGINS_DIR}/config`; // never the checkout's config/
 const { migrate, openDb, setDb } = await import('../src/db/index.js');
 const { handleMessage, punctuationPrompt, resetRefusals } = await import('../src/dispatch.js');
 const { commands } = await import('../src/registry.js');

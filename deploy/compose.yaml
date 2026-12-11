@@ -9,6 +9,8 @@
 #   /opt/bitbot/plugins/repos/    plugin repo clones, managed by the bot (writable by uid 1000); which
 #                                 repos and plugins is in the database, so this folder can be rebuilt
 #   /opt/bitbot/public/           the generated help.html (writable by uid 1000), if help_page_path is set
+#   /opt/bitbot/config/           plugin config files, config/<id>.yaml: plugin secrets and pins (writable by
+#                                 uid 1000: the bot creates them; you fill them in). Back it up with the database
 #   /opt/bitbot/pgdata/           Postgres data
 #   /opt/bitbot/permissions.yaml  who administers the bot (from permissions.example.yaml), read-only
 #
@@ -29,6 +31,7 @@ services:
       - ./plugins/local:/app/plugins/local
       - ./plugins/repos:/app/plugins/repos
       - ./public:/app/public
+      - ./config:/app/config
       - ./permissions.yaml:/app/permissions.yaml:ro
     depends_on:
       db:

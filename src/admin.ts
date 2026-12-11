@@ -6,9 +6,9 @@ import { createLogger } from './logger.js';
 import type { Command } from './plugin.js';
 import { plugins, type Module } from './registry.js';
 import { pluginsGroup, protectionRefusal } from './operate.js';
-import { protectedIds } from './repos.js';
+import { findPluginFolders, protectedIds, type PluginFolder } from './repos.js';
 import { hasRole } from './roles.js';
-import { definitionsOf, describeScope, missingRequired, resolve, scopes, setSetting, unsetSetting } from './settings.js';
+import { configFileName, definitionsOf, describeScope, missingRequired, resolve, scopes, setSetting, unsetSetting } from './settings.js';
 import { setStatusTemplate } from './status.js';
 
 /*
@@ -51,12 +51,18 @@ async function checkRootOnly(ctx: { user: Parameters<typeof hasRole>[0] }, scope
   if (refusal) throw new Error(refusal);
 }
 
-/** A scope's title: "<bot name>'s global settings" for core, else its plugin's (if loaded and not just its id). */
-function scopeTitle(scope: string, client: { user?: { username: string } | null }) {
+/**
+ * A scope's title: "<bot name>'s global settings" for core, else its plugin's (the loaded one's, or the
+ * folder's for one that isn't loaded), unless that's just its id.
+ */
+function scopeTitle(scope: string, client: { user?: { username: string } | null }, folders: PluginFolder[]) {
   if (scope === 'core') return `${client.user?.username ?? 'The bot'}'s global settings`;
-  const title = plugins.find((p) => p.meta.id === scope)?.meta.title;
+  const title = plugins.find((p) => p.meta.id === scope)?.meta.title ?? folders.find((f) => f.id === scope)?.title;
   return title && title !== scope ? title : undefined;
 }
+
+/** A plugin scope whose plugin isn't loaded (declared for a plugin blocked by a missing setting). */
+const notLoaded = (scope: string) => scope !== 'core' && !plugins.some((p) => p.meta.id === scope);
 
 const config: Command = {
   name: 'config',
@@ -65,7 +71,7 @@ const config: Command = {
   botPermissions: ['EmbedLinks'],
   run: async (ctx) => {
     const [scope] = ctx.args;
-    const prot = await protectedIds();
+    const [prot, folders] = await Promise.all([protectedIds(), findPluginFolders()]);
     if (!scope) {
       const all = scopes();
       const embed = new EmbedBuilder().setTitle(`Settings: ${all.length} scope${all.length === 1 ? '' : 's'}`).setFooter({
@@ -74,7 +80,7 @@ const config: Command = {
       // One line per scope, a blank line apart (Fluxer packs fields, and dense lines, with no gap). Plugins
       // without settings are listed together at the end.
       const label = (s: string) => {
-        const title = scopeTitle(s, ctx.client);
+        const title = scopeTitle(s, ctx.client, folders);
         return `${prot.has(s) ? '🛡️ ' : ''}**${s}**${title ? ` (${clip(title, 100)})` : ''}`;
       };
       const withSettings = all.filter((s) => describeScope(s).length);
@@ -84,6 +90,7 @@ const config: Command = {
         const missing = missingRequired(s);
         return [
           `${missing.length ? '⚠️ ' : ''}${label(s)}`,
+          notLoaded(s) ? 'not loaded' : '',
           `${count} setting${count === 1 ? '' : 's'}`,
           missing.length ? `missing: ${missing.map((k) => `\`${k}\``).join(', ')}` : '',
         ]
@@ -97,7 +104,7 @@ const config: Command = {
     if (!scopes().includes(scope)) return ctx.reply(`No settings scope ${code(scope)}. See \`${ctx.prefix}admin config\`.`);
     const settings = describeScope(scope);
     const missing = settings.filter((s) => s.missing).length;
-    const title = scopeTitle(scope, ctx.client);
+    const title = scopeTitle(scope, ctx.client, folders);
     // "Breakbot's global settings (core)"; "Settings: Add Emote (addemote)" for a plugin.
     const heading = title ? `${clip(title, 100)} (${scope})` : scope;
     const embed = new EmbedBuilder().setTitle(scope === 'core' ? heading : `Settings: ${heading}`);
@@ -112,6 +119,7 @@ const config: Command = {
         s.def.restart ? 'restart to apply' : '',
         s.def.rootOnly ? 'root only' : '',
         s.source === 'env' ? code(s.envName) : '',
+        s.source === 'file' ? code(configFileName(scope)) : '',
       ]
         .filter(Boolean)
         .join(' · ');
@@ -122,6 +130,7 @@ const config: Command = {
     }
     const notes = [
       missing ? `⚠️ ${missing} required setting${missing === 1 ? '' : 's'} not set` : '',
+      notLoaded(scope) ? `Not loaded: \`${ctx.prefix}admin plugins start ${scope}\` loads it once its required settings are set.` : '',
       prot.has(scope) ? '🛡️ Protected: only bot root can change these.' : '',
       blocks.length < settings.length ? `Showing ${blocks.length} of ${settings.length}.` : '',
       settings.length ? '' : 'This scope has no settings.',
@@ -155,7 +164,9 @@ const config: Command = {
           const stored = await setSetting(scope, key, value, who(ctx));
           log.notice(`Setting ${scope}.${key} changed by ${who(ctx)}`, { value: String(stored) });
           await record(ctx, 'setting.set', `${scope}.${key}`, { value: stored });
-          return ctx.reply(`Set **${scope}.${key}** to ${code(String(stored))}.`);
+          // Never loaded as a side effect of a setting: say how to start it.
+          const next = notLoaded(scope) ? ` \`${scope}\` isn't running: \`${ctx.prefix}admin plugins start ${scope}\` loads it.` : '';
+          return ctx.reply(`Set **${scope}.${key}** to ${code(String(stored))}.${next}`);
         } catch (error) {
           return ctx.reply(`Couldn't set it: ${(error as Error).message}`);
         }

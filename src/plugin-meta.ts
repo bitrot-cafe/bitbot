@@ -20,6 +20,7 @@ import { API_PATTERN, FLUXER_RANGE_MAX, validFluxerRange } from './version.js';
  *       "roles": ["..."],        // bot roles it defines (for permissions.yaml)
  *       "cooldown": 5,           // default cooldown for its commands
  *       "config": { ... },       // its settings (see SettingDef)
+ *       "requireOneOf": [["a", "b"]], // at least one of each group must be set
  *       "allowScripts": ["sharp"] // dependencies whose install scripts may run
  *     }
  *   }
@@ -38,6 +39,8 @@ export type PluginMeta = {
   roles?: string[];
   cooldown?: Cooldown;
   config?: Record<string, SettingDef>;
+  /** Groups of settings of which at least one must be set (several may be). */
+  requireOneOf?: string[][];
   allowScripts?: string[];
   /** It has (non-dev) dependencies to install. */
   hasDependencies: boolean;
@@ -70,6 +73,8 @@ function checkSetting(key: string, def: unknown): string | null {
     rootOnly: ['boolean'],
   };
   if ('env' in def) return `setting "${key}": "env" isn't allowed: plugins don't read environment variables`;
+  if (def.perGuild === true && (def.secret === true || def.required === true))
+    return `setting "${key}": a ${def.secret === true ? 'secret' : 'required'} setting can't be perGuild`;
   for (const [field, value] of Object.entries(def)) {
     if (field === 'type' || field === 'description') continue;
     if (!types[field]) return `setting "${key}": unknown field ${JSON.stringify(field)}`;
@@ -137,6 +142,30 @@ export function parseMeta(packageJson: string | null): { meta: PluginMeta } | { 
       else config = b.config as Record<string, SettingDef>;
     }
   }
+  // Written into the generated config file's header: one line of semver characters, so it can't add lines.
+  if (pkg.version !== undefined && (typeof pkg.version !== 'string' || !/^[0-9A-Za-z.+-]{1,64}$/.test(pkg.version.trim())))
+    problems.push('"version" must be a version number (letters, digits, ".", "+", "-"; at most 64 characters)');
+  let requireOneOf: string[][] | undefined;
+  if (b.requireOneOf !== undefined) {
+    const groups = b.requireOneOf;
+    const declared = isObject(b.config) ? b.config : {};
+    if (!Array.isArray(groups) || !groups.every((g) => Array.isArray(g) && g.length >= 2 && g.every((k) => typeof k === 'string')))
+      problems.push('"bitbot.requireOneOf" must be a list of groups, each a list of at least two setting names');
+    else {
+      const list = groups as string[][];
+      // Own keys only: "constructor" and "__proto__" are "in" every object.
+      const unknown = list.flat().filter((k) => !Object.hasOwn(declared, k));
+      const perGuild = list.flat().filter((k) => Object.hasOwn(declared, k) && isObject(declared[k]) && declared[k].perGuild === true);
+      const keys = list.map((g) => [...g].sort().join('\u0000'));
+      if (unknown.length)
+        problems.push(`"bitbot.requireOneOf" names settings that aren't in "bitbot.config": ${[...new Set(unknown)].join(', ')}`);
+      else if (perGuild.length)
+        problems.push(`"bitbot.requireOneOf": a perGuild setting can't be in a group (${[...new Set(perGuild)].join(', ')})`);
+      else if (list.some((g) => new Set(g).size !== g.length)) problems.push('"bitbot.requireOneOf": a group names a setting twice');
+      else if (new Set(keys).size !== keys.length) problems.push('"bitbot.requireOneOf": the same group is listed twice');
+      else requireOneOf = list;
+    }
+  }
   let allowScripts: string[] | undefined;
   if (b.allowScripts !== undefined) {
     if (Array.isArray(b.allowScripts) && b.allowScripts.every((p) => typeof p === 'string' && PACKAGE.test(p)))
@@ -159,6 +188,7 @@ export function parseMeta(packageJson: string | null): { meta: PluginMeta } | { 
       roles,
       cooldown,
       config,
+      requireOneOf,
       allowScripts,
       hasDependencies: isObject(deps) && Object.keys(deps).length > 0,
     },

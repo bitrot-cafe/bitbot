@@ -25,7 +25,8 @@ import {
 } from './registry.js';
 import { enabledPlugins, findPluginFolders, stoppedPlugins, type PluginFolder } from './repos.js';
 import { BUILTIN_ROLES, unknownRoles } from './roles.js';
-import { defineSettings, forgetSettings } from './settings.js';
+import { ensureConfigFile, missingText, needsFile, readConfigFile } from './plugin-config.js';
+import { configFileName, defineSettings, forgetSettings, missingSettings } from './settings.js';
 import { checkApiVersion, checkFluxerRange } from './version.js';
 import { safeMode, safeModeReason } from './config.js';
 import { abortAll, abortPlugin, registerPluginDir, runAs, TimeoutError, withTimeout } from './guard.js';
@@ -124,7 +125,8 @@ export function findDuplicateIds(folders: { path: string; id?: string }[]) {
 }
 
 type Prepared = Plugin & { folder: PluginFolder; meta: PluginMeta };
-type Outcome = { plugin: Prepared } | { reason: string; waiting?: true };
+/** `waiting`: for root to approve its dependencies; `blocked`: for a required setting. Neither is an error. */
+type Outcome = { plugin: Prepared } | { reason: string; waiting?: true; blocked?: 'settings' };
 
 /** Enabled plugins waiting for root to approve their dependencies (asked once connected, see approvals.ts). */
 export const awaitingApproval = new Map<string, { folder: PluginFolder; info: DepsInfo }>();
@@ -184,13 +186,29 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
       return { reason: `couldn't install its dependencies: ${(error as Error).message}` };
     }
   }
-  // Declared before the plugin runs, so its factory can read them. A bad env value (wrong type,
-  // unreadable _FILE) disables the plugin rather than letting it run on a value it didn't expect.
-  const problems = defineSettings(meta.id, meta.config ?? {});
+  // Its config file: created on first load (from package.json; no plugin code runs), then read. A bad value
+  // or malformed file keeps it from loading rather than letting it run on a value it didn't expect.
+  const plog = createLogger(path, 'plugin');
+  const generated = await ensureConfigFile(meta);
+  const unwritable = generated.unwritable;
+  for (const warning of [unwritable, generated.warning]) if (warning) plog.warn(warning);
+  if (generated.example)
+    plog.notice(
+      `${meta.title}'s settings changed: config/${meta.id}.example.yaml has the current template; compare it with ${configFileName(meta.id)}`,
+    );
+  const file = await readConfigFile(meta);
+  for (const warning of file.warnings) plog.warn(warning);
+  if (file.problems.length) return { reason: file.problems.join('; ') };
+  // Declared before the plugin runs, so its factory can read them.
+  const problems = defineSettings(meta.id, meta.config ?? {}, { file: file.values, oneOf: meta.requireOneOf });
   if (problems.length) {
     forgetSettings(meta.id);
     return { reason: `invalid settings: ${problems.join('; ')}` };
   }
+  // A required setting with no value blocks loading. Its settings stay declared, so !admin config can set
+  // them (from package.json: safe), and `admin plugins start` then loads it.
+  const missing = missingMessage(meta);
+  if (missing) return { reason: `${missing}${unwritable && needsFile(meta) ? ` (${unwritable})` : ''}`, blocked: 'settings' };
   // Its code runs from here on, as this plugin (guard.ts): what it starts and breaks is blamed on it.
   registerPluginDir(folder.dir, path);
   // Stack frames name the real path: a symlinked folder is registered under both.
@@ -235,6 +253,15 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
     createLogger(path, 'plugin').error('Failed to load plugin', error);
     return { reason: `failed to load: ${error instanceof Error ? error.message : String(error)}` };
   }
+}
+
+/**
+ * Why a plugin can't load for lack of settings, naming each one and where it's set; '' if nothing's missing.
+ * Its settings must be declared (defineSettings).
+ */
+export function missingMessage(meta: PluginMeta) {
+  const { keys, groups } = missingSettings(meta.id);
+  return missingText(meta, keys, groups);
 }
 
 /** Add a prepared plugin's commands (mounted under !root / !admin when role-gated) and list it as loaded. */
@@ -350,7 +377,7 @@ export async function loadPlugins() {
     }
     if (id) seen.add(id);
     const outcome = await prepare(folder);
-    if ('reason' in outcome) off(folder.path, outcome.reason, folder.title, outcome.waiting);
+    if ('reason' in outcome) off(folder.path, outcome.reason, folder.title, outcome.waiting || !!outcome.blocked);
     else candidates.push(outcome.plugin);
   }
 
@@ -383,7 +410,7 @@ export const STOPPED = 'stopped by an admin';
 const registeredPaths = () => pathsIn(() => true);
 
 /** Why a late load didn't happen. `refused`: it can't coexist with what's loaded (clash, duplicate id). */
-export type LateFailure = { reason: string; refused?: true; waiting?: true };
+export type LateFailure = { reason: string; refused?: true; waiting?: true; blocked?: 'settings' };
 
 const inFlight = new Map<string, Promise<LateFailure | null>>();
 

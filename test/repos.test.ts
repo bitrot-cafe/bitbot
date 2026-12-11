@@ -12,6 +12,7 @@ import type { Db } from '../src/db/index.js';
 // plugins/ folder.)
 const root = await mkdtemp(join(tmpdir(), 'bitbot-plugins-'));
 process.env.BITBOT_PLUGINS_DIR = root;
+process.env.BITBOT_CONFIG_DIR = `${process.env.BITBOT_PLUGINS_DIR}/config`; // never the checkout's config/
 const { pluginsDir } = await import('../src/config.js');
 assert.equal(pluginsDir, root, 'tests must not touch the real plugins folder');
 const { migrate, openDb, setDb } = await import('../src/db/index.js');
@@ -190,6 +191,7 @@ test('package.json metadata: the bitbot block, npm fields, and what makes it a p
       roles: ['x-host'],
       cooldown: { seconds: 60, per: 'guild' },
       config: { channel: { type: 'id', description: 'Where', perGuild: true } },
+      requireOneOf: undefined,
       allowScripts: ['sharp', '@img/sharp-linux-x64'],
       hasDependencies: true,
     },

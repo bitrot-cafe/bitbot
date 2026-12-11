@@ -7,6 +7,7 @@ import type { Db } from '../src/db/index.js';
 
 // See repos.test.ts: BITBOT_PLUGINS_DIR first, then dynamic imports.
 process.env.BITBOT_PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-crash-guard-'));
+process.env.BITBOT_CONFIG_DIR = `${process.env.BITBOT_PLUGINS_DIR}/config`; // never the checkout's config/
 const { migrate, openDb, setDb } = await import('../src/db/index.js');
 const { guardCrashLoop } = await import('../src/crash-guard.js');
 const { recordCrash } = await import('../src/crashes.js');

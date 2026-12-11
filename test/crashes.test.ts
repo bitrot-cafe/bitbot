@@ -6,6 +6,7 @@ import { after, before, test } from 'node:test';
 import type { Db } from '../src/db/index.js';
 
 process.env.BITBOT_PLUGINS_DIR = await mkdtemp(join(tmpdir(), 'bitbot-crashes-'));
+process.env.BITBOT_CONFIG_DIR = `${process.env.BITBOT_PLUGINS_DIR}/config`; // never the checkout's config/
 const { migrate, openDb, setDb } = await import('../src/db/index.js');
 const { checkCrashes, clearCrashes, CRASH_WINDOW_MS, judge, recordCrash, restoreCrashes } = await import('../src/crashes.js');
 const { createStore } = await import('../src/store.js');

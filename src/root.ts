@@ -7,6 +7,7 @@ import { confirm } from './confirm.js';
 import { chunk, paginate } from './paginate.js';
 import { approve, depsState, describeDeps, isApproved } from './deps.js';
 import { stateOf } from './operate.js';
+import { settingsChange } from './plugin-config.js';
 import { safeMode, safeModeReason } from './config.js';
 import { coreSettings } from './core-settings.js';
 import { usageLine, writeHelpPage } from './help.js';
@@ -36,7 +37,7 @@ import {
   type PendingUpdate,
   type PluginFolder,
 } from './repos.js';
-import { describeScope, resolve, setSetting } from './settings.js';
+import { describeScope, resolve, scopes, setSetting } from './settings.js';
 import { refreshStatus } from './status.js';
 import { build } from './build.js';
 import { API_VERSION, checkApiVersion, checkFluxerRange } from './version.js';
@@ -113,8 +114,8 @@ const pluginsList: Command = {
     const [folders, enabled, stopped, prot] = await Promise.all([findPluginFolders(), enabledPaths(), stoppedPlugins(), protectedIds()]);
     const loaded = new Map(plugins.map((p) => [p.path, p]));
     const reasons = new Map(disabledPlugins.filter((d) => d.reason !== STOPPED).map((d) => [d.path, d.reason]));
-    // Reasons can be long; `info` has the full text.
-    const short = (text: string) => clip(text, 120);
+    // Reasons can be long (a missing-setting one runs ~150 characters); `info` has the full text.
+    const short = (text: string) => clip(text, 200);
     const entries: { section: SectionKey; text: string }[] = [];
     for (const f of [...folders].sort((x, y) => x.path.localeCompare(y.path))) {
       const shield = f.id && prot.has(f.id) ? '🛡️ ' : '';
@@ -219,13 +220,15 @@ const pluginsInfo: Command = {
     if (meta?.config && Object.keys(meta.config).length) {
       // Settings are declared when a plugin loads, so only a loaded one has values (and an `admin config`
       // scope). For any other, list what it declares: another plugin may hold the same id.
-      const value = loaded
-        ? `${describeScope(meta.id)
-            .map((s) => `${s.missing ? '⚠️ ' : ''}\`${s.key}\` ${s.display === undefined ? '— ' : ''}(${sourceLabel(s)})`)
-            .join('\n')}\n\`${ctx.prefix}admin config ${meta.id}\` for details`
-        : `${Object.keys(meta.config)
-            .map((k) => `\`${k}\``)
-            .join(', ')}\n(set once it's loaded)`;
+      // Declared also for a plugin blocked by a missing setting (so it can be set).
+      const value =
+        loaded || scopes().includes(meta.id)
+          ? `${describeScope(meta.id)
+              .map((s) => `${s.missing ? '⚠️ ' : ''}\`${s.key}\` ${s.display === undefined ? '— ' : ''}(${sourceLabel(s)})`)
+              .join('\n')}\n\`${ctx.prefix}admin config ${meta.id}\` for details`
+          : `${Object.keys(meta.config)
+              .map((k) => `\`${k}\``)
+              .join(', ')}\n(set once it's loaded)`;
       embed.addFields({ name: 'Settings', value });
     }
     if (meta?.hasDependencies) {
@@ -532,6 +535,31 @@ function describeUpdate(u: PendingUpdate) {
   return `${head} (${what})\n${commits.join('\n')}\n  After the update:\n${after}`;
 }
 
+/**
+ * One line per plugin whose declared settings change in the update (added, removed, newly required), and for
+ * an enabled one that will lack a newly required setting, that it won't load until it's set, and where.
+ */
+export async function describeSettingsChanges(pending: PendingUpdate[], enabled: Set<string>, prefix: string) {
+  const lines: string[] = [];
+  for (const u of pending) {
+    for (const p of u.plugins) {
+      if (!p.meta) continue;
+      const change = await settingsChange(u.before.find((b) => b.path === p.path)?.meta, p.meta, prefix);
+      if (!change) continue;
+      const names = (ks: string[]) => ks.map((k) => `\`${k}\``).join(', ');
+      const what = [
+        change.added.length ? `added ${names(change.added)}` : '',
+        change.removed.length ? `removed ${names(change.removed)}` : '',
+        change.required.length ? `now required: ${names(change.required)}` : '',
+        ...change.groups.map((g) => `now required: one of ${g.map((k) => `\`${k}\``).join(' / ')}`),
+      ].filter(Boolean);
+      lines.push(`⚙️ \`${p.path}\` settings: ${what.join(' · ')}`);
+      if (change.missing && enabled.has(p.path)) lines.push(`  ⚠️ It won't load after the update until they're set: ${change.missing}`);
+    }
+  }
+  return lines.join('\n');
+}
+
 const update: Command = {
   name: 'update',
   description: 'Fetch plugin repos (all, or one), show the new commits, and apply them after you confirm.',
@@ -564,8 +592,10 @@ const update: Command = {
     ).filter((p) => p !== null);
     const depsNote = toApprove.map((p) => describeDeps(p.path, p.deps!)).join('\n');
     const summary = pending.map(describeUpdate).join('\n');
-    // Within one message: the commits are cut first; what ✅ approves (the dependencies) stays whole.
-    const approves = depsNote ? `\n\n${depsNote}\n✅ also approves these dependencies.` : '';
+    const settingsNote = await describeSettingsChanges(pending, enabled, ctx.prefix);
+    // Within one message: the commits are cut first; settings changes and what ✅ approves (the
+    // dependencies) stay whole.
+    const approves = `${settingsNote ? `\n\n${settingsNote}` : ''}${depsNote ? `\n\n${depsNote}\n✅ also approves these dependencies.` : ''}`;
     const shown = (end: string) => fitMessage(summary, `${approves}${end}`, PROMPT_MAX);
     const { ok, prompt } = await confirm(ctx, shown(`${unchecked ? `\n\n${unchecked}` : ''}\n\nApply and restart?`));
     if (!ok) return prompt.edit({ content: shown(`${unchecked ? `\n\n${unchecked}` : ''}\n\nCancelled; nothing changed.`) });

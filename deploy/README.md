@@ -6,7 +6,7 @@ its plugin repos itself, in a mounted folder. The files here are templates for `
 ## First install (Postgres)
 
 ```sh
-sudo mkdir -p /opt/bitbot/{plugins/local,plugins/repos,public,pgdata,secrets} && cd /opt/bitbot
+sudo mkdir -p /opt/bitbot/{plugins/local,plugins/repos,public,config,pgdata,secrets} && cd /opt/bitbot
 sudo cp <this repo>/deploy/compose.yaml .
 sudo cp <this repo>/deploy/env.example .env && sudo chown root:docker .env && sudo chmod 660 .env
 
@@ -17,9 +17,10 @@ printf 'postgres://bitbot:%s@db:5432/bitbot' "$pw"       | sudo tee secrets/data
 printf '%s' '<the bot token>'                            | sudo tee secrets/bot_token >/dev/null
 sudo chown root:docker secrets/* && sudo chmod 640 secrets/*  # readable by the containers, not by everyone
 
-sudo chown -R 1000:1000 plugins public                   # the bot runs as uid 1000 (node)
+sudo chown -R 1000:1000 plugins public config            # the bot runs as uid 1000 (node)
+sudo chmod 700 config                                    # plugin secrets live here
 sudo cp <this repo>/permissions.example.yaml permissions.yaml   # who administers the bot; edit it (see below)
-docker compose up -d && docker compose logs -f bot       # look for "Database: postgres", "applied 0001_init, 0002_plugins"
+docker compose up -d && docker compose logs -f bot       # look for "Database: postgres", "applied 0001_init, 0002_plugins, 0003_plugin_ops"
 ```
 
 `permissions.yaml` (mounted read-only) lists who holds the bot roles: **root** (plugins, restarts, debug
@@ -37,7 +38,7 @@ The bot reads it at startup, so restart after editing it. Then, as bot root in c
 Adding a repo clones it and lists its plugins; it **enables nothing**. `enable` shows the plugin's
 dependencies (if any), and ✅ approves and installs them and loads the plugin, without a restart. Which
 repos and plugins are installed is kept in the database, not on disk: `plugins/repos/` is rebuilt from it
-on every start (missing clones re-cloned, local changes discarded), so back up the database, not that
+on every start (missing clones re-cloned, local changes discarded), so back up the database and `config/`, not that
 folder. Put your own plugins in `plugins/local/<plugin>` and enable them as `local/<plugin>`.
 
 **A plugin breaks the bot?** A plugin that crashes it 3 times within 10 minutes is disabled automatically,
@@ -45,17 +46,30 @@ and repeated crashes that can't be traced to a plugin start it in safe mode once
 neither catches it: add `BITBOT_SAFE_MODE=true` to `.env`, `docker compose up -d` (the bot starts with no
 plugins), `!root plugins disable <plugin>`, then remove `BITBOT_SAFE_MODE` and `up -d` again.
 
-### Plugin secrets
+### Plugin config files (secrets and pins)
 
-A plugin's secrets (e.g. access-sync's Nextcloud app password) also come from files. Add one to
-`compose.yaml`'s `secrets:` (top level and under `bot:`), and point the plugin's variable at it:
+Plugins don't read the environment. A plugin's secrets (e.g. access-sync's Nextcloud app password) go in
+its config file, `config/<id>.yaml`. The bot creates the file (mode 600) the first time it loads a plugin
+that has settings, from the plugin's package.json, and never edits it afterwards:
 
 ```yaml
-    environment:
-      ACCESS_SYNC_NEXTCLOUD_APP_PASSWORD_FILE: /run/secrets/nextcloud_app_password
+# Access Sync (access-sync) v1.0.0: settings that can't be set or seen from chat.
+# Fill these in, then: !admin plugins start access-sync   (or restart the bot)
+# Required: nextcloud_app_password.
+
+# REQUIRED: The service user's app password.
+nextcloud_app_password: ""
 ```
 
-`!admin config access-sync` shows secrets only as "(set)" / missing, never the value.
+A plugin with a required setting that isn't set doesn't load; the log channel, `!admin plugins` and
+`!root plugins info` say what's missing and where to set it. Fill it in, then `!admin plugins start <id>`.
+Any other setting can be pinned there too (uncomment its line): a value in the file wins, and can't be
+changed from chat. A change to the file applies at the plugin's next load (`start`), or at the next
+restart for a plugin that's running. When a plugin update changes its settings, the bot writes the new
+template next to yours as `config/<id>.example.yaml`.
+
+`!admin config access-sync` shows secrets only as "(set)" / missing, never the value. Back up `config/`
+with the database: it holds the secrets.
 
 ## Small install (SQLite)
 

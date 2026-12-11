@@ -10,6 +10,7 @@ import type { Db } from '../src/db/index.js';
 // See repos.test.ts: BITBOT_PLUGINS_DIR first, then dynamic imports.
 const root = await mkdtemp(join(tmpdir(), 'bitbot-operate-'));
 process.env.BITBOT_PLUGINS_DIR = root;
+process.env.BITBOT_CONFIG_DIR = `${process.env.BITBOT_PLUGINS_DIR}/config`; // never the checkout's config/
 const { migrate, openDb, setDb } = await import('../src/db/index.js');
 const { enablePlugin, disablePlugin, enabledPaths, findPlugin, protectedIds, setProtected, setStopped, stoppedPlugins } = await import(
   '../src/repos.js'

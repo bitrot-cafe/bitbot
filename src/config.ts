@@ -62,6 +62,12 @@ export const instance = readEnv('BITBOT_INSTANCE') ?? '';
 export const pluginsDir = resolve(readEnv('BITBOT_PLUGINS_DIR') ?? join(appRoot, 'plugins'));
 
 /**
+ * Plugin config files (config/<id>.yaml): settings that can't be set or seen from chat, and pins. Default:
+ * config/ in the app folder. The bot creates files there and never edits them.
+ */
+export const configDir = resolve(readEnv('BITBOT_CONFIG_DIR') ?? join(appRoot, 'config'));
+
+/**
  * Database: `sqlite:<path>` (relative to the app folder; `sqlite::memory:` for tests) or a
  * `postgres://user:pass@host:5432/db` URL. Holds a password for Postgres, so prefer BITBOT_DATABASE_URL_FILE.
  */

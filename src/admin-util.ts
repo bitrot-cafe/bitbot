@@ -11,6 +11,13 @@ export const recorder =
   (ctx: { user: { id: string; username: string } }, action: string, target: string, details?: Record<string, unknown>) =>
     audit(source, { action, actor: ctx.user, target, details });
 
-const SOURCE: Record<string, string> = { env: 'env', guild: 'this guild', db: 'set here', default: 'default', missing: 'not set' };
+const SOURCE: Record<string, string> = {
+  env: 'env',
+  file: 'config file',
+  guild: 'this guild',
+  db: 'set here',
+  default: 'default',
+  missing: 'not set',
+};
 /** A setting's source, for display; "missing" is reserved for required settings without a value. */
 export const sourceLabel = (s: { source: string; missing: boolean }) => (s.missing ? '**missing**' : SOURCE[s.source]);

@@ -49,7 +49,7 @@ export function stateOf(path: string, { stopped, isProtected }: { stopped?: { at
     ? `${STATE.running} running`
     : stopped
       ? `${STATE.stopped} stopped by ${plain(nameOf(stopped.by), 100)} ${when(stopped.at)}`
-      : `${STATE.failed} not loaded: ${clip(disabledPlugins.find((d) => d.path === path && d.reason !== STOPPED)?.reason ?? 'restart to load it', 120)}`;
+      : `${STATE.failed} not loaded: ${clip(disabledPlugins.find((d) => d.path === path && d.reason !== STOPPED)?.reason ?? 'restart to load it', 200)}`;
   return `${base}${isProtected ? ' · 🛡️ protected' : ''}`;
 }
 
@@ -103,7 +103,7 @@ const list: Command = {
         const reason =
           disabledPlugins.find((d) => d.path === path && d.reason !== STOPPED)?.reason ??
           (folders.some((f) => f.path === path) ? 'restart to load it' : 'enabled, but not found');
-        failed!.lines.push(line(STATE.failed, path, clip(reason, 120)));
+        failed!.lines.push(line(STATE.failed, path, clip(reason, 200)));
       }
     }
     const available = folders.filter((f) => !enabled.has(f.path)).map((f) => f.path);
@@ -179,7 +179,7 @@ const start: Command = {
     log.notice(`Plugin ${path} started by ${who(ctx)}${failed ? `, but it didn't load: ${failed.reason}` : ''}`);
     if (failed) {
       return ctx.reply(
-        `${stopped ? `\`${path}\` isn't stopped anymore, but it` : `\`${path}\``} didn't load: ${failed.reason}${failed.waiting ? '' : '.'}`,
+        `${stopped ? `\`${path}\` isn't stopped anymore, but it` : `\`${path}\``} didn't load: ${failed.reason}${failed.waiting || failed.blocked ? '' : '.'}`,
       );
     }
     return ctx.reply(`Started \`${path}\`. \`${ctx.prefix}help ${found.id}\` shows its commands.`);

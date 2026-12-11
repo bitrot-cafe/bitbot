@@ -554,13 +554,15 @@ export type PendingUpdate = {
   depsChanged: boolean;
   /** Plugins as they'll be after the update (read from git, before checking out). */
   plugins: PluginAt[];
+  /** And as they are now (at `from`), to compare their settings. */
+  before: PluginAt[];
 };
 
 /**
  * A plugin as it is at some commit. `deps`: what its lockfile installs (absent with no dependencies);
  * `problem` covers a lockfile that can't be used too.
  */
-export type PluginAt = { path: string; api?: string; fluxer?: string; problem?: string; deps?: DepsInfo };
+export type PluginAt = { path: string; api?: string; fluxer?: string; problem?: string; deps?: DepsInfo; meta?: PluginMeta };
 
 /** The plugins in a repo at `commit` (as scanRepo would find them), read from git without checking out. */
 async function pluginsAt(name: string, commit: string) {
@@ -571,7 +573,7 @@ async function pluginsAt(name: string, commit: string) {
     if (!parsed) return null;
     if (!('meta' in parsed)) return { path, problem: parsed.problem };
     const { api, fluxer, hasDependencies, allowScripts } = parsed.meta;
-    const versions = { path, api, fluxer };
+    const versions = { path, api, fluxer, meta: parsed.meta };
     if (!hasDependencies) return versions;
     const lock = await file('package-lock.json');
     if (lock === null) return { ...versions, problem: 'it has dependencies but no package-lock.json' };
@@ -619,6 +621,7 @@ export async function previewUpdates(only?: string): Promise<{ pending: PendingU
         commits: (await git(dir, 'log', '--format=%h %s', '-n', '10', range)).split('\n').filter(Boolean),
         depsChanged: (await git(dir, 'diff', '--name-only', from, to, '--', '*package.json', '*package-lock.json')) !== '',
         plugins: await pluginsAt(r.name, to),
+        before: await pluginsAt(r.name, from),
       });
     } catch (error) {
       failed.push({ name: r.name, error: (error as Error).message });

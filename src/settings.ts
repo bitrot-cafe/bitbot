@@ -8,10 +8,10 @@ import { isId, isOff, isOn } from './checks.js';
  * Settings: typed values, declared per scope ("core", or a plugin's id: bitbot.id), stored in the database
  * and editable from chat (!admin config).
  *
- * Resolution, highest wins: environment variable (or NAME_FILE) → the guild's value (perGuild settings
- * only) → the bot-wide value → declared default. A value set by env can't be changed from chat; remove it
- * from .env to manage it here instead. Secrets are env/file only: never stored, never settable from
- * chat, never shown.
+ * Resolution, highest wins: a pin (core: environment variable or NAME_FILE; a plugin: its config file,
+ * config/<id>.yaml) → the guild's value (perGuild settings only) → the bot-wide value → declared default.
+ * A pinned value can't be changed from chat; remove the pin to manage it here instead. Secrets come from
+ * pins only: never stored, never settable from chat, never shown.
  *
  * Env is read once, when a scope is declared (it's bootstrap configuration), and every stored row is
  * loaded into memory at startup, so reads are synchronous, cheap and can't throw.
@@ -24,9 +24,9 @@ export type SettingDef = {
   type: SettingType;
   description: string;
   default?: SettingValue;
-  /** The plugin/core can't work without it. Shown as missing in !admin config and plugin info. */
+  /** The plugin/core can't work without it. A plugin with one missing isn't loaded. */
   required?: boolean;
-  /** Tokens, passwords: never stored in the database (a core one comes from BITBOT_<KEY> or BITBOT_<KEY>_FILE). */
+  /** Tokens, passwords: never stored in the database (core: BITBOT_<KEY>(_FILE); a plugin: config/<id>.yaml). */
   secret?: boolean;
   /** Core settings only: `false` means no environment variable (otherwise BITBOT_<KEY> pins it, over the database). */
   env?: false;
@@ -40,10 +40,17 @@ export type SettingDef = {
   rootOnly?: boolean;
 };
 
-export type Source = 'env' | 'guild' | 'db' | 'default' | 'missing';
+export type Source = 'env' | 'file' | 'guild' | 'db' | 'default' | 'missing';
 export type Resolved = { value: SettingValue | undefined; source: Source; envName: string };
 
-type Scope = { defs: Record<string, SettingDef>; env: Map<string, SettingValue> };
+type Scope = {
+  defs: Record<string, SettingDef>;
+  /** Pins: core settings from the environment, a plugin's from its config file. */
+  env: Map<string, SettingValue>;
+  file: Map<string, SettingValue>;
+  /** Groups of which at least one must be set (a plugin's requireOneOf). */
+  oneOf: string[][];
+};
 const scopesById = new Map<string, Scope>();
 /** Stored values: guild ('' = bot-wide) → "scope\0key" → value. */
 const stored = new Map<string, Map<string, SettingValue>>();
@@ -128,7 +135,11 @@ export function parseValue(type: SettingType, raw: string): SettingValue {
  * bad env value is treated as not set by env. The caller decides what a problem means: the core refuses
  * to start, a plugin isn't loaded.
  */
-export function defineSettings(scope: string, defs: Record<string, SettingDef>): string[] {
+export function defineSettings(
+  scope: string,
+  defs: Record<string, SettingDef>,
+  { file = new Map(), oneOf = [] }: { file?: Map<string, SettingValue>; oneOf?: string[][] } = {},
+): string[] {
   const env = new Map<string, SettingValue>();
   const problems: string[] = [];
   for (const [key, def] of Object.entries(defs)) {
@@ -164,7 +175,7 @@ export function defineSettings(scope: string, defs: Record<string, SettingDef>):
       );
     }
   }
-  scopesById.set(scope, { defs, env });
+  scopesById.set(scope, { defs, env, file, oneOf });
   return problems;
 }
 
@@ -202,6 +213,8 @@ export function resolve(scope: string, key: string, guildId = GLOBAL): Resolved 
   const envName = envNameFor(scope, key, def);
   const fromEnv = scopesById.get(scope)!.env.get(key);
   if (fromEnv !== undefined) return { value: fromEnv, source: 'env', envName };
+  const fromFile = scopesById.get(scope)!.file.get(key);
+  if (fromFile !== undefined) return { value: fromFile, source: 'file', envName };
   if (!def.secret) {
     const k = id(scope, key);
     const guild = guildId && def.perGuild ? stored.get(guildId)?.get(k) : undefined;
@@ -213,6 +226,9 @@ export function resolve(scope: string, key: string, guildId = GLOBAL): Resolved 
   return { value: undefined, source: 'missing', envName };
 }
 
+/** The value stored in the database (bot-wide by default), whatever its type: for previews, before a declaration. */
+export const storedValue = (scope: string, key: string, guildId = GLOBAL) => stored.get(guildId)?.get(id(scope, key));
+
 /** A setting's current value (undefined if unset and no default). */
 export function getSetting<T extends SettingValue = SettingValue>(scope: string, key: string, guildId = GLOBAL): T | undefined {
   return resolve(scope, key, guildId).value as T | undefined;
@@ -221,10 +237,16 @@ export function getSetting<T extends SettingValue = SettingValue>(scope: string,
 /** Store a setting from chat input (bot-wide, or for one guild). Throws a user-readable reason if that's not allowed. */
 export async function setSetting(scope: string, key: string, raw: string, by: string, guildId = GLOBAL) {
   const def = defOf(scope, key);
-  if (def.secret) throw new Error(`${key} is a secret: set it with ${envNameFor(scope, key, def) || 'an environment variable'} (or _FILE)`);
+  if (def.secret)
+    throw new Error(
+      scope === 'core'
+        ? `${key} is a secret: set it with ${envNameFor(scope, key, def) || 'an environment variable'} (or _FILE)`
+        : `${key} is a secret: set it in ${configFileName(scope)}`,
+    );
   if (guildId && !def.perGuild) throw new Error(`${key} is a bot-wide setting; it can't be set per guild`);
   const r = resolve(scope, key, guildId);
   if (r.source === 'env') throw new Error(`${key} is set by ${r.envName} in the environment; change or remove it there`);
+  if (r.source === 'file') throw new Error(`${key} is set in ${configFileName(scope)}; change it there`);
   const value = parseFor(def, raw);
   const row = { guild_id: guildId, scope, key, value: JSON.stringify(value), updated_at: new Date().toISOString(), updated_by: by };
   await db()
@@ -241,12 +263,31 @@ export async function setSetting(scope: string, key: string, raw: string, by: st
 /** Remove a stored value (back to the bot-wide value, env or default). */
 export async function unsetSetting(scope: string, key: string, guildId = GLOBAL) {
   defOf(scope, key);
+  if (resolve(scope, key, guildId).source === 'file') throw new Error(`${key} is set in ${configFileName(scope)}; change it there`);
   await db().deleteFrom('settings').where('guild_id', '=', guildId).where('scope', '=', scope).where('key', '=', key).execute();
   stored.get(guildId)?.delete(id(scope, key));
 }
 
+/** A plugin's config file, as named in messages (the documented name; BITBOT_CONFIG_DIR may move the folder). */
+export const configFileName = (scope: string) => `config/${scope}.yaml`;
+
+/** What a scope lacks: required settings without a value, and requireOneOf groups with none set. */
+export function missingSettings(scope: string): { keys: string[]; groups: string[][] } {
+  const s = scopesById.get(scope);
+  if (!s) return { keys: [], groups: [] };
+  const unset = (key: string) => s.defs[key] === undefined || resolve(scope, key).value === undefined;
+  return {
+    keys: Object.entries(s.defs)
+      .filter(([key, def]) => def.required && unset(key))
+      .map(([key]) => key),
+    groups: s.oneOf.filter((group) => group.every(unset)),
+  };
+}
+
 /** Every setting in a scope, for display. Secret values are never included, only whether they're set. */
 export function describeScope(scope: string, guildId = GLOBAL) {
+  const { keys, groups } = missingSettings(scope);
+  const lacking = new Set([...keys, ...groups.flat()]);
   return Object.entries(definitionsOf(scope)).map(([key, def]) => {
     const r = resolve(scope, key, guildId);
     return {
@@ -255,16 +296,16 @@ export function describeScope(scope: string, guildId = GLOBAL) {
       source: r.source,
       envName: r.envName,
       display: r.value === undefined ? undefined : def.secret ? '(set)' : String(r.value),
-      missing: !!def.required && r.value === undefined,
+      missing: lacking.has(key),
     };
   });
 }
 
-/** Required settings without a value, per scope. */
-export const missingRequired = (scope: string) =>
-  describeScope(scope)
-    .filter((s) => s.missing)
-    .map((s) => s.key);
+/** What a scope lacks, one entry each: "key", or "a / b" for a group of which one is needed. */
+export function missingRequired(scope: string) {
+  const { keys, groups } = missingSettings(scope);
+  return [...keys, ...groups.map((g) => g.join(' / '))];
+}
 
 /** A scope's settings as a plugin sees them (ctx.config / bot.config). Unknown keys read as undefined. */
 export function configFor(scope: string) {
