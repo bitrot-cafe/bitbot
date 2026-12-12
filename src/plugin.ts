@@ -117,10 +117,28 @@ export type CommandContext = {
   typing(): Promise<void>;
   /**
    * "Out of time, drop it": aborted when the plugin is stopped and its time is up (see `bot.signal`). A
-   * running command is waited for on a normal stop, so it can finish. The same as `bot.signal` for now, so it outlives the command: remove a listener you add to it when your work ends
-   * (or add it with `{ once: true }` and still remove it then).
+   * running command is waited for on a normal stop, so it can finish. It belongs to this run: once the
+   * command returns, it never fires (so a listener on it needn't be removed). Work meant to outlive the
+   * command uses `bot.signal`.
    */
   signal: AbortSignal;
+  /**
+   * A menu for the caller: one message going through steps, answered with reactions (see Menu). Nothing is
+   * posted until its first step. A menu still open when the command returns is ended. Commands that open
+   * menus should list `AddReactions` in `botPermissions`.
+   */
+  menu(options?: MenuOptions): Menu;
+  /** A one-step menu: ✅ / ❌. True on ✅; false on ❌, a timeout or a stop. */
+  confirm(content: MenuContent, options?: MenuOptions): Promise<boolean>;
+  /** A one-step menu: pick one of `items` from a numbered list. The item, or null. */
+  choose<T>(items: readonly T[], options: ChooseOptions<T> & MenuOptions): Promise<T | null>;
+  /** A one-step menu: the caller replies to it with text. The trimmed text, or null. */
+  ask(content: MenuContent, options?: MenuAskOptions & MenuOptions): Promise<string | null>;
+  /**
+   * Post `pages` and let the caller turn them with ⬅️ ➡️ until the idle timeout. Resolves with the message
+   * once posted; paging carries on in the background (the command doesn't wait for it).
+   */
+  paginate(pages: PageSource, options?: MenuOptions & { start?: number }): Promise<Message | null>;
   /**
    * The input was wrong: reply with the command's standard usage line (its `usage`, with this guild's
    * prefix), plus `note` if given, and don't charge the cooldown. `return ctx.usage()`.
@@ -167,6 +185,98 @@ export type CommandOption = {
   max?: number;
   /** The last option, a string: the rest of the text, as typed (spacing and quotes kept; no `--x` in it). */
   rest?: boolean;
+};
+
+/** What a menu shows: text, or message options (only `content` and `embeds` are used). */
+export type MenuContent = string | MessageSendOptions;
+
+export type MenuOptions = {
+  /** How long the menu waits between answers, in ms. Default 2 minutes, at most 15. */
+  timeout?: number;
+};
+
+/** Why a menu is over. `unusable`: the bot can't add reactions there. */
+export type MenuEnd = 'done' | 'cancelled' | 'timeout' | 'stopped' | 'unusable';
+
+/** A reaction button: its emoji, a word for the hint line ("✂️ split"), and what picking it gives. */
+export type MenuButton<V> = { emoji: string; label: string; value: V };
+
+/** How `choose` shows its list: `render` (a line per item, in the bot's embed) or `page` (your own look). */
+export type ChooseOptions<T> = ChooseCommon &
+  (
+    | {
+        /** One line for an item (shown after its number), in the bot's list embed. */
+        render: (item: T, index: number) => string;
+        page?: never;
+      }
+    | {
+        /**
+         * Your own look for a page (one embed per item, thumbnails): each shown item comes with the number
+         * reaction that picks it. `page` and `pages` for a footer ("page 2/4").
+         */
+        page: (entries: { item: T; index: number; emoji: string }[], page: number, pages: number) => MenuContent;
+        render?: never;
+      }
+  );
+
+type ChooseCommon = {
+  /** The list's title (with `render`). */
+  title?: string;
+  /** Items per page, 1–10 (default 5): each is a reaction the bot adds, so fewer is quicker. */
+  pageSize?: number;
+  /** The page to start on (0-based). */
+  start?: number;
+};
+
+export type MenuAskOptions = {
+  /** Check a reply: return a problem to show (the menu asks again), or undefined to accept it. */
+  validate?: (text: string) => string | undefined | Promise<string | undefined>;
+};
+
+/** Pages for `paginate`: a list, or a count and a function giving each page when it's shown. */
+export type PageSource = readonly MenuContent[] | { count: number; render: (page: number) => MenuContent };
+
+/**
+ * A menu: one message, answered by whoever ran the command, with reactions. Each step edits the message,
+ * shows its reactions and a hint line ("✅ to go ahead, ❌ to cancel (2m)"), and waits. ❌ cancels at
+ * every step; nothing for the idle timeout (2 min) ends it; so does the plugin stopping. Once it has ended,
+ * the message says why, and every step returns its empty value (null, false) at once without posting:
+ * `if (x === null) return` is always right. Ordinary chat messages are never read: `ask` takes a reply to
+ * the menu's message. One step at a time: starting one while another waits throws.
+ *
+ *   const menu = ctx.menu();
+ *   const emote = await menu.choose(results, { title: 'Results', render: (e) => e.name });
+ *   if (emote === null) return;
+ *   const how = await menu.buttons(preview(emote), [
+ *     { emoji: '✅', label: 'add', value: 'add' },
+ *     { emoji: '✏️', label: 'rename', value: 'rename' },
+ *   ]);
+ *   ...
+ *   await menu.done(`Added ${emote.name}.`);
+ */
+export type Menu = {
+  /** The menu's message, once its first step has posted it. */
+  readonly message: Message | null;
+  /** Why it's over; null while it's open. Tells "no" from "nobody answered". */
+  readonly ended: MenuEnd | null;
+  /** ✅ / ❌: true on ✅; false otherwise. */
+  confirm(content: MenuContent): Promise<boolean>;
+  /** One reaction per button, plus ❌: the picked button's value, or null. */
+  buttons<V>(content: MenuContent, buttons: readonly MenuButton<V>[]): Promise<V | null>;
+  /** A numbered list (an embed), paged with ⬅️ ➡️: the picked item, or null. */
+  choose<T>(items: readonly T[], options: ChooseOptions<T>): Promise<T | null>;
+  /**
+   * Text: the caller replies to the menu's message ("Reply to this message to answer" is added). A reply
+   * starting with the prefix is a command, not an answer. The trimmed text, or null.
+   */
+  ask(content: MenuContent, options?: MenuAskOptions): Promise<string | null>;
+  /**
+   * Between steps, while work is done ("Preparing…"): show `content`, take the reactions off. The idle
+   * timeout waits for the next step.
+   */
+  status(content: MenuContent): Promise<void>;
+  /** End the menu: show `content` (or keep what's shown), reactions cleared. */
+  done(content?: MenuContent): Promise<void>;
 };
 
 export type OptionType = 'string' | 'int' | 'number' | 'bool' | 'user' | 'member' | 'channel' | 'role';
@@ -320,6 +430,18 @@ export type BotAPI = {
   /** Immunity: false when `target` outranks `actor` (root > admin > everyone). Check it before acting on a user. */
   canActOn: typeof canActOn;
   hasStaffFlag: typeof hasStaffFlag;
+  /**
+   * Low level, for what isn't a menu (reaction roles, a poll): call `press(userId, emoji, removed)` for
+   * each reaction added to `message` (and taken off, with `removals`). Returns `stop()`; the plugin stopping
+   * also ends it. Use `ctx.menu` for anything a person answers.
+   */
+  onReactions: (
+    message: Message,
+    press: (userId: string, emoji: string | null, removed: boolean) => void,
+    options?: { removals?: boolean },
+  ) => () => void;
+  /** Whether a reaction's emoji name is `emoji` (the gateway may drop the variation selector, U+FE0F). */
+  sameEmoji: (name: string | null | undefined, emoji: string) => boolean;
   /** Fluxer UI name for a permission: "CreateExpressions" -> "Create emoji & stickers". */
   permissionLabel: typeof permissionLabel;
   /** A member's effective permissions in a channel. */

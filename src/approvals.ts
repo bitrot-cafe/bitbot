@@ -64,13 +64,13 @@ export async function askApprovals(client: Client) {
   await Promise.all(
     [...awaitingApproval.values()].map(async ({ folder, info }) => {
       try {
-        const { answer, by, prompt, noReactions } = await ask(
+        const { answer, by, prompt, noReactions, stopped } = await ask(
           `**\`${folder.path}\` is enabled but waiting:** its dependencies haven't been approved.\n${describeDeps(folder.path, info)}\n` +
             `Any bot root can answer. ✅ installs them and loads the plugin now; ❌ disables it. ` +
             `Or use \`${coreSettings.prefix()}root plugins approve ${folder.path}\`.`,
           { client, send, mayAnswer: anyRoot(client), timeoutMs: WAIT_MS },
         );
-        if (noReactions) return; // the prompt says to use the command
+        if (noReactions || stopped) return; // the prompt says to use the command, or why it closed
         // Approved some other way meanwhile (the approve command): nothing to do.
         if (!awaitingApproval.has(folder.path)) return prompt.edit({ content: `\`${folder.path}\`: already handled.` });
         if (answer === null) return prompt.edit({ content: `\`${folder.path}\`: no answer; asked again at the next start.` });

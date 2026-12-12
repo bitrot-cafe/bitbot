@@ -1,15 +1,11 @@
 import type { EmbedBuilder } from '@fluxerjs/core';
 import type { Caller } from './context.js';
-import { onReactions, sameEmoji } from './reactions.js';
+import { Engine } from './menu.js';
 
 /*
- * Reaction paging for an embed reply: ⬅️ / ➡️ turn the page, for whoever ran the command. Adding or
- * removing either reaction counts as a press, so it works without permission to clear the user's
- * reactions.
+ * Reaction paging for the core's embed replies, on the menu engine (menu.ts): ⬅️ / ➡️ turn the page, for
+ * whoever ran the command. The embed carries its own hint (`render` is told whether reactions work).
  */
-
-const PREV = '⬅️';
-const NEXT = '➡️';
 
 /** Split items into pages of `size` (at least one page, possibly empty). */
 export function chunk<T>(items: T[], size: number): T[][] {
@@ -28,33 +24,19 @@ export async function paginate(
   render: (page: number, reactions: boolean) => EmbedBuilder,
   { start = 0, timeoutMs = 120_000 } = {},
 ) {
-  let page = Math.min(Math.max(start, 0), count - 1);
-  const reply = await caller.reply({ embeds: [render(page, count > 1)] });
-  if (count < 2) return reply;
-  try {
-    await reply.react(PREV);
-    await reply.react(NEXT);
-  } catch {
-    // No Add Reactions here: say how to page instead.
-    await reply.edit({ embeds: [render(page, false)] }).catch(() => {});
-    return reply;
+  let reactions = count > 1;
+  const menu = new Engine({
+    client: caller.client,
+    send: (c) => caller.reply(c),
+    mayAnswer: (userId) => userId === caller.user.id,
+    timeout: timeoutMs,
+    botId: caller.client.user?.id,
+  });
+  const message = await menu.pages({ count, render: (page) => ({ embeds: [render(page, reactions)] }) }, { start, line: () => null });
+  // No Add Reactions here: say how to page instead.
+  if (menu.ended === 'unusable' && message) {
+    reactions = false;
+    await message.edit({ content: '', embeds: [render(Math.min(Math.max(start, 0), count - 1), false)] }).catch(() => {});
   }
-
-  const stop = onReactions(
-    caller.client,
-    reply.id,
-    (userId, emoji) => {
-      if (userId !== caller.user.id) return;
-      const step = sameEmoji(emoji, NEXT) ? 1 : sameEmoji(emoji, PREV) ? -1 : 0;
-      if (!step) return;
-      page = (page + step + count) % count;
-      reply.edit({ embeds: [render(page, true)] }).catch(() => {});
-    },
-    { removals: true },
-  );
-  setTimeout(() => {
-    stop();
-    reply.removeAllReactions().catch(() => {});
-  }, timeoutMs).unref();
-  return reply;
+  return message!;
 }

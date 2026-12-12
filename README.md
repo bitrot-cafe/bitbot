@@ -325,8 +325,43 @@ export default plugin;
   - `usage(note?)` (reply with the standard usage line for bad input) and `refund()` (nothing happened, for
     a reason you've told the user). A use is charged against the cooldown only when it finishes without
     either and without throwing;
-  - `signal` (aborted when the bot stops; it outlives the command, so remove a listener you add to it when
-    your work ends) and `message` (the invoking message, for anything else; it can be null, so check it).
+  - menus: `menu()`, `confirm(...)`, `choose(...)`, `ask(...)` and `paginate(...)` (below);
+  - `signal` (aborted when the plugin is stopped and its time is up; it belongs to this run, so once the
+    command returns it never fires, and work meant to outlive the command uses `bot.signal`) and `message`
+    (the invoking message, for anything else; it can be null, so check it).
+- **Menus:** questions answered with reactions, by whoever ran the command. A menu is one message going
+  through steps; each step shows its reactions and a hint line, and waits:
+  ```ts
+  const menu = ctx.menu();
+  const emote = await menu.choose(results, { title: 'Results', render: (e) => e.name }); // 1️⃣–5️⃣, ⬅️ ➡️
+  if (emote === null) return; // cancelled, timed out or stopped: the message already says so
+  const action = await menu.buttons(preview(emote), [
+    { emoji: '✅', label: 'add', value: 'add' },
+    { emoji: '✏️', label: 'rename', value: 'rename' },
+  ]);
+  if (action === 'rename') {
+    const name = await menu.ask("The emote's new name?", { // answered by replying to the menu
+      validate: (t) => (/^\w{2,32}$/.test(t) ? undefined : `"${t}" isn't a valid name.`),
+    });
+    if (name === null) return;
+  }
+  await menu.done(`Added ${emote.name}.`);
+  ```
+  - Steps: `confirm` (✅ / ❌: true or false), `buttons` (your reactions: the picked one's `value`),
+    `choose` (a numbered list, 5 a page by default, at most 10: the item), `ask` (text: the caller **replies
+    to the menu's message**; nothing else typed in the channel is read), `status` (a "Preparing…" line
+    between steps), `done` (the final content). `choose` takes `render` (a line per item, in the bot's
+    embed) or `page` (your own look for a page, given each item's number reaction).
+    One-step versions are on `ctx`: `ctx.confirm`, `ctx.choose`, `ctx.ask`. `ctx.paginate(pages)` posts
+    pages turned with ⬅️ ➡️ and doesn't wait.
+  - ❌ cancels at every step. Two idle minutes end a menu (`timeout`, at most 15 min), and so does the
+    plugin stopping. Then every step returns null (or false) at once, so `if (x === null) return` is always
+    right; `menu.ended` says why. A menu still open when the command returns is ended.
+  - Menus need Add Reactions: list `AddReactions` in `botPermissions`. Without it, the menu says it can't be
+    answered and ends. With Manage messages, the bot takes the caller's presses off so a button can be
+    pressed again.
+  - Anything else with reactions (reaction roles, a poll): `bot.onReactions(message, press)` and
+    `bot.sameEmoji`.
 - **Typed options:** declare `options` on a command and the bot parses and checks the input before `run`,
   so the command gets values, not words. Declare it with `bot.command({...})` and TypeScript knows the
   types of `ctx.options`:
@@ -383,19 +418,20 @@ export default plugin;
 ### Plugin API versions
 
 The plugin API (the `bot` object and the plugin format) is versioned with the bot itself: its version is
-the bot's `major.minor`, currently **0.6** (`src/version.ts` reads it from `package.json`). From 1.0 on,
+the bot's `major.minor`, currently **0.7** (`src/version.ts` reads it from `package.json`). From 1.0 on,
 a minor release only adds to the API and a new major may break plugins. **While the bot is on 0.x,
 anything can change in any minor release**: plugins are best effort and may need updating. 0.4 changed
 the plugin format (metadata moved into package.json), so 0.3 plugins don't load until updated. 0.5
 replaced `bot.limits` with `bot.resolveLimit`, and took the bot-set `origin` and `requiredRoles` off
 `Command`. 0.6 gave commands a context (`run(ctx)` instead of `run(message, args, rest, ctx)`), reduced
 `setup`'s argument to `{ client }`, added `bot.signal`, and made the `fluxer` range required; 0.6.1 added
-typed options (`options`, `ctx.options`, `bot.command`).
+typed options (`options`, `ctx.options`, `bot.command`). 0.7 added menus (`ctx.menu` and the one-step
+versions, `bot.onReactions`, `bot.sameEmoji`) and made `ctx.signal` belong to its run.
 
 **fluxer.js is a second version, declared separately.** The bot's version covers what the bot owns: the
 context's fields and functions, `bot.*`, the package.json fields, settings and storage. The objects plugins
 get from fluxer.js (`ctx.user`, `ctx.guild()`, the message `reply` returns, `bot.fluxer` itself) follow
-fluxer.js's own versions. So a plugin declares both: `"api": "0.6"` and `"fluxer": "3"`, a semver range
+fluxer.js's own versions. So a plugin declares both: `"api": "0.7"` and `"fluxer": "3"`, a semver range
 (`"3"`, `"3 || 4"`, `">=3.4 <5"`) matched against the fluxer.js the bot runs (`!about` shows it).
 
 When the bot moves to a new fluxer.js major, that's a bot **minor** release: plugins whose range doesn't

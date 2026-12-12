@@ -24,6 +24,8 @@ import { createLogger } from './logger.js';
  */
 export class PluginLoad {
   readonly controller = new AbortController();
+  /** Aborted when the load starts stopping (before its grace): open menus end then (menu.ts). Internal. */
+  readonly winding = new AbortController();
   /** No new work: its commands and listeners are gone (a stop is waiting for it to finish). */
   stopping = false;
   /** Over: its `bot` object refuses calls, listeners can't be attached. */
@@ -97,6 +99,9 @@ export const loadOf = (path: string) => loads.get(path);
 export const runAs = <T>(load: PluginLoad | string, fn: () => T): T =>
   context.run(typeof load === 'string' ? (loads.get(load) ?? newLoad(load)) : load, fn);
 
+/** Run `fn` as the core: outside any plugin's load, whatever called it (a shared listener attached lazily). */
+export const asCore = <T>(fn: () => T): T => context.exit(fn);
+
 /** The load whose code (or something it started) is running now, if any. */
 export const currentLoad = () => context.getStore();
 /** The plugin whose code (or something it started) is running now, if any. */
@@ -128,9 +133,28 @@ export function removeListeners(load: PluginLoad) {
   load.listeners.clear();
 }
 
+/** A load starts stopping: no new work, and its open menus end (they wait on a person, not on work). */
+export function beginStop(load: PluginLoad, why: string) {
+  load.stopping = true;
+  if (!load.winding.signal.aborted) load.winding.abort(aborted(why));
+}
+
+/**
+ * A command run's own signal: aborted with `parent`, until `detach()` (the run ended). After that it never
+ * fires, and it and its listeners are garbage: nothing of the run stays on the long-lived parent.
+ * (AbortSignal.any isn't enough: a combined signal with a listener lives as long as its source.)
+ */
+export function runSignal(parent: AbortSignal) {
+  const controller = new AbortController();
+  const relay = () => controller.abort(parent.reason);
+  if (parent.aborted) relay();
+  else parent.addEventListener('abort', relay, { once: true });
+  return { signal: controller.signal, detach: () => parent.removeEventListener('abort', relay) };
+}
+
 /** End a load: no new work, listeners off, signal aborted, `bot` closed. */
 export function closeLoad(load: PluginLoad, why: string) {
-  load.stopping = true;
+  beginStop(load, why);
   removeListeners(load);
   abortLoad(load, why);
   load.closed = true;

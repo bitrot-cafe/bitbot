@@ -125,7 +125,8 @@ async function findMissingPermissions(caller: Caller, command: BotCommand) {
 }
 
 /** The API rejected a request because the bot lacks a permission. */
-function isMissingPermissionsError(error: unknown): boolean {
+/** The API refused for lack of a permission (403). */
+export function isMissingPermissionsError(error: unknown): boolean {
   const e = error as { statusCode?: number; code?: string };
   return e?.statusCode === 403 && (e.code === 'MISSING_PERMISSIONS' || e.code === undefined);
 }

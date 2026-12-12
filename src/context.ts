@@ -7,7 +7,10 @@ import type { CommandContext } from './plugin.js';
  */
 
 /** What the dispatcher works out for a run; the rest comes from the message. */
-export type RunParts = Pick<CommandContext, 'args' | 'rest' | 'prefix' | 'invokedAs' | 'signal' | 'usage' | 'refund'> &
+export type RunParts = Pick<
+  CommandContext,
+  'args' | 'rest' | 'prefix' | 'invokedAs' | 'signal' | 'usage' | 'refund' | 'menu' | 'confirm' | 'choose' | 'ask' | 'paginate'
+> &
   Partial<Pick<CommandContext, 'options'>>;
 
 /** Who's asking and where: what access checks, confirm prompts and paging need from a context. */

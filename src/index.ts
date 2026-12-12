@@ -15,6 +15,7 @@ import { botInviteUrl } from './invite.js';
 import { onShutdown, shutdown } from './lifecycle.js';
 import { loadPlugins, startPlugins, stopPlugins } from './loader.js';
 import { attachLogChannel, checkLogChannel, createLogger, postStartupLog } from './logger.js';
+import { attachMenus } from './menu.js';
 import { prepareRepos } from './repos.js';
 import { loadApplicationOwner, loadPermissions, setRolesClient } from './roles.js';
 import { loadSettings } from './settings.js';
@@ -91,6 +92,7 @@ client.once(Events.Ready, async () => {
 });
 
 client.on(Events.MessageCreate, (message) => handleMessage(message, client.user?.id));
+attachMenus(client); // reactions and replies to menus (menu.ts)
 
 // Database first: settings (and plugins' config/storage) live there. A failed migration is fatal,
 // since running against a half-migrated schema is worse than not starting.

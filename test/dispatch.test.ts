@@ -118,22 +118,28 @@ const giveCmd: Command = {
   },
 };
 const roleCmd: Command = { name: 'grant', description: '', cooldown: 0, options: [{ name: 'role', type: 'role' }], run: record('grant') };
+const signals: AbortSignal[] = [];
+const sig: Command = { name: 'sig', description: '', cooldown: 0, run: async (ctx) => void signals.push(ctx.signal) };
+commands.set(sig.name, sig);
 for (const c of [echo, group, limited, adminOnly, adminGroup, serverOnly, inspect, giveCmd, roleCmd]) commands.set(c.name, c);
 
 let guildLookups = 0;
 /**
- * The answer the next reaction prompt gets (✅, ❌, or null: none, so it times out). The fake client
- * presses it as soon as the prompt listens.
+ * The answer the next reaction prompt gets (✅, ❌, or null: none, so it times out). The caller presses it
+ * once the bot has added the prompt's last reaction.
  */
 let promptAnswer: string | null = null;
+const listeners = new Map<string, ((p: unknown) => void)[]>();
 const client = {
   user: { id: BOT },
   users: { resolve: async (id: string) => (id.startsWith('9') ? Promise.reject(new Error('Unknown User')) : { id }) },
   on(event: string, listener: (p: unknown) => void) {
-    if (event === Events.MessageReactionAdd && promptAnswer)
-      setImmediate(() => listener({ messageId: 'prompt', userId: 'u1', emoji: { name: promptAnswer } }));
+    listeners.set(event, [...(listeners.get(event) ?? []), listener]);
   },
   off() {},
+};
+const press = (name: string) => {
+  for (const l of listeners.get(Events.MessageReactionAdd) ?? []) l({ messageId: 'prompt', userId: 'u1', emoji: { name } });
 };
 /** A message from `author`, in a guild or a DM; its replies are collected (each can be a prompt). */
 function message(content: string, { guildId = null as string | null, author = 'u1' } = {}) {
@@ -147,7 +153,16 @@ function message(content: string, { guildId = null as string | null, author = 'u
     attachments: new Map(),
     reply: async (r: unknown) => {
       replies.push(r);
-      return { id: 'prompt', react: async () => {}, edit: async () => {}, removeAllReactions: async () => {} };
+      const answer = promptAnswer;
+      return {
+        id: 'prompt',
+        react: async (emoji: string) => {
+          if (emoji === '❌' && answer) setImmediate(() => press(answer));
+        },
+        edit: async () => {},
+        removeAllReactions: async () => {},
+        removeReaction: async () => {},
+      };
     },
     // No permissions declared by these commands, so the guild is all checkAccess needs.
     resolveGuild: async () => {
@@ -378,4 +393,12 @@ test('phone punctuation: ask (yes, no, timeout), fix, refuse; the cooldown is ch
     punctuationPrompt.timeoutMs = 60_000;
     await setSetting('core', 'punctuation', 'ask', 't');
   }
+});
+
+test('ctx.signal is a new signal for each run', async () => {
+  await send('!sig');
+  await send('!sig');
+  assert.equal(signals.length, 2);
+  assert.notEqual(signals[0], signals[1]);
+  assert.ok(signals.every((s) => !s.aborted));
 });

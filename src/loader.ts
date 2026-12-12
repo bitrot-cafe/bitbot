@@ -32,6 +32,7 @@ import { safeMode, safeModeReason } from './config.js';
 import {
   abortAll,
   abortLoad,
+  beginStop,
   closeLoad,
   newLoad,
   type PluginLoad,
@@ -553,7 +554,7 @@ async function doUnload(path: string, force: boolean, stoppedReason: string | un
   const p = plugins[i]!;
   const { load } = p;
   const plog = createLogger(path, 'plugin');
-  load.stopping = true;
+  beginStop(load, 'the plugin was stopped');
   unregister(p);
   removeListeners(load);
   if (force) abortLoad(load, 'the plugin was stopped');
