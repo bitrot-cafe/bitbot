@@ -27,7 +27,10 @@ import { API_PATTERN, FLUXER_RANGE_MAX, validFluxerRange } from './version.js';
  */
 
 export type PluginMeta = {
+  /** The id in use: the one root gave it (plugin_ids), else the one it declares. */
   id: string;
+  /** What it declares as bitbot.id, when root gave it another id (set by the folder scan). */
+  declaredId?: string;
   title: string;
   version: string;
   author?: string;

@@ -28,6 +28,7 @@ const rowsOf = async (url: string) => {
       timers: await db.selectFrom('timers').selectAll().orderBy('key').execute(),
       plugins_enabled: await db.selectFrom('plugins_enabled').selectAll().orderBy('path').execute(),
       plugins_protected: await db.selectFrom('plugins_protected').selectAll().orderBy('id').execute(),
+      plugin_ids: await db.selectFrom('plugin_ids').selectAll().orderBy('path').execute(),
     };
   } finally {
     await db.destroy();
@@ -37,7 +38,7 @@ const rowsOf = async (url: string) => {
 test(`round trip: sqlite → ${pgUrl ? 'postgres' : 'sqlite'} → sqlite keeps every row`, async () => {
   if (pgUrl) {
     const pg = openDb(pgUrl);
-    await sql`drop table if exists settings, kv, audit_log, guilds, timers, plugin_repos, plugins_enabled, plugin_approvals, plugins_protected, kysely_migration, kysely_migration_lock cascade`.execute(
+    await sql`drop table if exists settings, kv, audit_log, guilds, timers, plugin_repos, plugins_enabled, plugin_approvals, plugins_protected, plugin_ids, kysely_migration, kysely_migration_lock cascade`.execute(
       pg,
     );
     await pg.destroy();
@@ -106,6 +107,7 @@ test(`round trip: sqlite → ${pgUrl ? 'postgres' : 'sqlite'} → sqlite keeps e
     ])
     .execute();
   await src.insertInto('plugins_protected').values({ id: 'lotto', protected_at: 'now', protected_by: 'yalc (1)' }).execute();
+  await src.insertInto('plugin_ids').values({ path: 'local/lotto', id: 'lottery', set_at: 'now', set_by: 'yalc (1)' }).execute();
   await src.destroy();
 
   const silent = () => {};
@@ -119,6 +121,7 @@ test(`round trip: sqlite → ${pgUrl ? 'postgres' : 'sqlite'} → sqlite keeps e
     plugins_enabled: 2,
     plugin_approvals: 0,
     plugins_protected: 1,
+    plugin_ids: 1,
   });
   assert.deepEqual(await copyDatabase(middle, sqliteB, silent), {
     settings: 1200,
@@ -130,6 +133,7 @@ test(`round trip: sqlite → ${pgUrl ? 'postgres' : 'sqlite'} → sqlite keeps e
     plugins_enabled: 2,
     plugin_approvals: 0,
     plugins_protected: 1,
+    plugin_ids: 1,
   });
   assert.deepEqual(await rowsOf(sqliteB), await rowsOf(sqliteA));
 

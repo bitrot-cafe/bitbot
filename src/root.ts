@@ -8,6 +8,7 @@ import { chunk, paginate } from './paginate.js';
 import { approve, depsState, describeDeps, isApproved } from './deps.js';
 import { stateOf, stoppedText } from './operate.js';
 import { settingsChange } from './plugin-config.js';
+import { describeFound, idCommand, idProblem } from './plugin-ids.js';
 import { safeMode, safeModeReason } from './config.js';
 import { coreSettings } from './core-settings.js';
 import { usageLine, writeHelpPage } from './help.js';
@@ -25,6 +26,9 @@ import {
   findPlugin,
   findPluginFolders,
   finishAdd,
+  idLabel,
+  pluginIds,
+  setPluginId,
   listRepos,
   previewUpdates,
   protectedIds,
@@ -118,7 +122,7 @@ const pluginsList: Command = {
     const entries: { section: SectionKey; text: string }[] = [];
     for (const f of [...folders].sort((x, y) => x.path.localeCompare(y.path))) {
       const shield = f.id && prot.has(f.id) ? '🛡️ ' : '';
-      const name = `${shield}\`${f.path}\`${f.title && f.title !== f.path.split('/').pop() ? ` (${f.title})` : ''}`;
+      const name = `${shield}\`${f.path}\`${f.title && f.title !== f.path.split('/').pop() ? ` (${f.title})` : ''}${f.meta?.declaredId ? ` · id ${idLabel(f)}` : ''}`;
       const running = loaded.get(f.path);
       // The version that's running; the folder may have changed (or broken) since.
       if (running)
@@ -204,7 +208,7 @@ const pluginsInfo: Command = {
       .setDescription(clip(meta?.description ?? folder.problem ?? '', 1000) || null)
       .addFields(
         { name: 'Path', value: `\`${folder.path}\``, inline: true },
-        { name: 'Id', value: folder.id ? `\`${folder.id}\`` : '—', inline: true },
+        { name: 'Id', value: idLabel(folder), inline: true },
         { name: 'State', value: state, inline: true },
         ...(meta
           ? [
@@ -330,12 +334,15 @@ const add: Command = {
 
 const enable: Command = {
   name: 'enable',
-  description: 'Opt a plugin in (builtin, local or from a repo), approving its dependencies, and load it now.',
-  usage: '<plugin>',
+  description:
+    'Opt a plugin in (builtin, local or from a repo), approving its dependencies, and load it now. --id: run it under another id than it declares.',
+  options: [
+    { name: 'plugin', type: 'string', description: `The plugin (id, folder name or path; see root plugins list)` },
+    { name: 'id', type: 'string', required: false, description: 'Run it under this id instead of the one it declares' },
+  ],
   botPermissions: ['AddReactions'],
   run: async (ctx) => {
-    const [query] = ctx.args;
-    if (!query) return ctx.usage(`See \`${ctx.prefix}root plugins list\`.`);
+    const query = ctx.options.plugin as string;
     let folder: PluginFolder;
     try {
       folder = await findPlugin(query, undefined, ctx.prefix);
@@ -343,23 +350,58 @@ const enable: Command = {
       return ctx.reply(`Can't enable it: ${(error as Error).message}`);
     }
     if ((await enabledPaths()).has(folder.path)) return ctx.reply(`\`${folder.path}\` is already enabled.`);
+    // The id it runs under: --id, else one root set earlier (kept across disable), else the declared one.
+    const declared = folder.meta?.declaredId ?? folder.id;
+    const wanted = ctx.options.id as string | undefined;
+    const folders = await findPluginFolders();
+    if (wanted && wanted !== folder.id) {
+      const problem = await idProblem(folder.path, wanted, folders);
+      if (problem) return ctx.reply(`Can't enable it under that id: ${problem}.`);
+    } else if (folder.id) {
+      // Its id is another enabled plugin's: say how to enable it anyway.
+      const enabledNow = await enabledPaths();
+      const twin = folders.find((f) => f.path !== folder.path && f.id === folder.id && enabledNow.has(f.path));
+      if (twin)
+        return ctx.reply(
+          `Can't enable it: its id ${code(folder.id)} is already used by ${code(twin.path)}. Enable it under another id: \`${ctx.prefix}root plugins enable ${folder.path} --id <new-id>\`.`,
+        );
+    }
+    const idNote =
+      wanted && wanted !== folder.id
+        ? `\nId: ${code(wanted)} (it declares ${code(declared ?? '?')}).\n${await describeFound(wanted)}`
+        : folder.meta?.declaredId
+          ? `\nId in use: ${idLabel(folder)}, set earlier (\`${ctx.prefix}root plugins id ${folder.path} --declared\` goes back).`
+          : '';
     const deps = await depsState(folder);
     if (deps.state === 'problem') return ctx.reply(`Can't enable \`${folder.path}\`: ${deps.problem}.`);
     const toApprove = deps.state === 'approve' ? deps.info : null;
     const { ok, prompt } = await confirm(
       ctx,
-      `Enable \`${folder.path}\`?\n${compatList([compatOf(folder)])}\n` +
+      `Enable \`${folder.path}\`?${idNote}\n${compatList([compatOf(folder)])}\n` +
         (toApprove
           ? `${describeDeps(folder.path, toApprove)}\n✅ also approves these dependencies.`
           : `⚠️ Plugins run with the bot's token and data. Only enable code you trust.`),
     );
     if (!ok) return prompt.edit({ content: 'Cancelled.' });
+    // The id first, so it loads under it. Undone below if the enable doesn't stick.
+    const before = (await pluginIds()).get(folder.path);
+    if (wanted && wanted !== folder.id) {
+      const late = await idProblem(folder.path, wanted, await findPluginFolders());
+      if (late) return prompt.edit({ content: `Not enabled: ${late}.` });
+      await setPluginId(folder.path, wanted === declared ? null : wanted, who(ctx));
+      await record(ctx, 'plugin.id', folder.path, { from: folder.id, to: wanted });
+      folder = await findPlugin(folder.path, undefined, ctx.prefix);
+    }
+    const undoId = async () => {
+      if (wanted && wanted !== before) await setPluginId(folder.path, before ?? null, who(ctx)).catch(() => {});
+    };
     try {
       await enablePlugin(folder, who(ctx));
     } catch (error) {
+      await undoId();
       return prompt.edit({ content: `Couldn't enable it: ${(error as Error).message}` });
     }
-    log.notice(`Plugin ${folder.path} enabled by ${who(ctx)}`);
+    log.notice(`Plugin ${folder.path} enabled by ${who(ctx)}${folder.meta?.declaredId ? ` (id ${folder.id})` : ''}`);
     await record(ctx, 'plugin.enable', folder.path);
     await prompt.edit({
       content: `Enabled \`${folder.path}\`. ${deps.state === 'none' ? 'Loading' : 'Installing its dependencies and loading'} it…`,
@@ -370,6 +412,7 @@ const enable: Command = {
       // It can't coexist with what's loaded. Left enabled, the next restart would disable both sides of
       // the clash; undo the enable instead.
       await disablePlugin(folder.path).catch(() => {});
+      await undoId();
       log.notice(`Plugin ${folder.path} not enabled after all: ${failed.reason}`);
       await record(ctx, 'plugin.disable', folder.path, { reason: failed.reason });
       return prompt.edit({
@@ -581,7 +624,14 @@ export async function describeSettingsChanges(pending: PendingUpdate[], enabled:
   for (const u of pending) {
     for (const p of u.plugins) {
       if (!p.meta) continue;
-      const change = await settingsChange(u.before.find((b) => b.path === p.path)?.meta, p.meta, prefix);
+      const was = u.before.find((b) => b.path === p.path)?.meta;
+      // Its declared id changes (and root gave it none): its settings and data stay under the old one.
+      if (was && was.id !== p.meta.id) {
+        const line = `⚠️ \`${p.path}\` changes its id from \`${was.id}\` to \`${p.meta.id}\`: its settings and data stay under \`${was.id}\`. To keep them, after updating (it starts under \`${p.meta.id}\` once, with an empty config file): \`${prefix}root plugins id ${p.path} ${was.id}\`.`;
+        lines.push(line);
+        blocking.push(line);
+      }
+      const change = await settingsChange(was, p.meta, prefix);
       if (!change) continue;
       const names = (ks: string[]) => ks.map((k) => `\`${k}\``).join(', ');
       const what = [
@@ -598,7 +648,7 @@ export async function describeSettingsChanges(pending: PendingUpdate[], enabled:
       }
     }
   }
-  const short = changed ? [`⚙️ Settings change in ${changed} plugin(s).`, ...blocking].join('\n') : '';
+  const short = [...(changed ? [`⚙️ Settings change in ${changed} plugin(s).`] : []), ...blocking].join('\n');
   return { full: lines.join('\n'), short };
 }
 
@@ -728,7 +778,20 @@ export const rootGroup: Command = {
     {
       name: 'plugins',
       description: 'Inspect, enable and disable plugins; manage plugin repos.',
-      subcommands: [pluginsList, pluginsInfo, repos, add, enable, approveCmd, disable, update, remove, protection(true), protection(false)],
+      subcommands: [
+        pluginsList,
+        pluginsInfo,
+        repos,
+        add,
+        enable,
+        approveCmd,
+        disable,
+        update,
+        remove,
+        protection(true),
+        protection(false),
+        idCommand,
+      ],
     },
     restartCmd,
     debug,

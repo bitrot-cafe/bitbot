@@ -20,7 +20,7 @@ sudo chown root:docker secrets/* && sudo chmod 640 secrets/*  # readable by the 
 sudo chown -R 1000:1000 plugins public config            # the bot runs as uid 1000 (node)
 sudo chmod 700 config                                    # plugin secrets live here
 sudo cp <this repo>/permissions.example.yaml permissions.yaml   # who administers the bot; edit it (see below)
-docker compose up -d && docker compose logs -f bot       # look for "Database: postgres", "applied 0001_init, 0002_plugins, 0003_plugin_ops"
+docker compose up -d && docker compose logs -f bot       # look for "Database: postgres", "applied 0001_init, 0002_plugins, 0003_plugin_ops, 0004_plugin_ids"
 ```
 
 `permissions.yaml` (mounted read-only) lists who holds the bot roles: **root** (plugins, restarts, debug
@@ -126,8 +126,8 @@ copies in one transaction, and checks row counts.
 
 ## Updating
 
-- **Core:** tag a release in this repo (`git tag -a v0.6.5 -m … && git push origin v0.6.5`). CI publishes
-  `ghcr.io/bitrot-cafe/bitbot:0.6.5`. Bump the tag in `compose.yaml`, then `docker compose pull && docker compose up -d`.
+- **Core:** tag a release in this repo (`git tag -a v0.6.7 -m … && git push origin v0.6.7`). CI publishes
+  `ghcr.io/bitrot-cafe/bitbot:0.6.7`. Bump the tag in `compose.yaml`, then `docker compose pull && docker compose up -d`.
   Database migrations run automatically at startup (on SQLite and Postgres alike).
   With Podman's `podman-compose` and a floating tag (`:0`), recreate explicitly: `pull && down && up -d`.
 - **Settings:** `!admin config` (persisted in the database; no restart, except where marked).

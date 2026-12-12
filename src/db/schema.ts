@@ -110,6 +110,14 @@ export type PluginsProtectedTable = {
   protected_by: string | null;
 };
 
+/** Custom plugin ids (0004): the id in use for a plugin (by path) instead of the one it declares. */
+export type PluginIdsTable = {
+  path: string;
+  id: string;
+  set_at: string;
+  set_by: string | null;
+};
+
 /** Dependency installs root approved (0002): asked again only when the plugin's lockfile changes. */
 export type PluginApprovalsTable = {
   path: string;
@@ -129,6 +137,7 @@ export type Database = {
   plugins_enabled: PluginsEnabledTable;
   plugin_approvals: PluginApprovalsTable;
   plugins_protected: PluginsProtectedTable;
+  plugin_ids: PluginIdsTable;
 };
 
 /** Tables holding data (copied by db:copy), in dependency order. */
@@ -142,4 +151,5 @@ export const DATA_TABLES = [
   'plugins_enabled',
   'plugin_approvals',
   'plugins_protected',
+  'plugin_ids',
 ] as const satisfies readonly (keyof Database)[];

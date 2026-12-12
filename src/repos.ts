@@ -4,6 +4,7 @@ import { build } from './build.js';
 import { appRoot, pluginsDir } from './config.js';
 import { clearCrashes } from './crashes.js';
 import { db } from './db/index.js';
+import { NONE } from './db/schema.js';
 import { runCommand } from './exec.js';
 import { parseLock, type DepsInfo } from './deps.js';
 import { coreSettings } from './core-settings.js';
@@ -127,12 +128,67 @@ async function scanFlat(dir: string, prefix: 'builtin' | 'local'): Promise<Plugi
   return found;
 }
 
-/** Every plugin the bot can see: builtin, local, and the managed repos (folders in repos/ it doesn't manage are ignored). */
+/**
+ * Every plugin the bot can see: builtin, local, and the managed repos (folders in repos/ it doesn't manage
+ * are ignored), each with its id in use (withIds). Throws if the custom ids can't be read: a plugin must
+ * never run under its declared id when root gave it another (other settings, data and config file).
+ */
 export async function findPluginFolders(): Promise<PluginFolder[]> {
+  const ids = await pluginIds();
   const repos = await repoRows().catch(() => []);
   const found = [...(await scanFlat(builtinDir, 'builtin')), ...(await scanFlat(localDir, 'local'))];
   for (const r of repos) found.push(...(await scanRepo(r.name, repoDir(r.name))));
-  return found;
+  return withIds(found, ids);
+}
+
+/** Custom plugin ids (path -> id in use). Throws if they can't be read. */
+export async function pluginIds(): Promise<Map<string, string>> {
+  return new Map((await db().selectFrom('plugin_ids').select(['path', 'id']).execute()).map((r) => [r.path, r.id]));
+}
+
+/** `folders` with the id root gave each one in place of its declared id (meta.declaredId keeps that). */
+export function withIds<T extends { path: string; id?: string; meta?: PluginMeta }>(folders: T[], ids: Map<string, string>): T[] {
+  return folders.map((f) => {
+    const id = ids.get(f.path);
+    if (id === undefined) return f;
+    const declaredId = f.meta?.declaredId ?? f.meta?.id ?? f.id;
+    return { ...f, id, ...(f.meta ? { meta: { ...f.meta, id, ...(declaredId !== id ? { declaredId } : {}) } } : {}) };
+  });
+}
+
+/** The declared id, for display: "`b` (declares `a`)" when root gave it another. */
+export const idLabel = (f: { id?: string; meta?: PluginMeta }) =>
+  f.id ? `\`${f.id}\`${f.meta?.declaredId ? ` (declares \`${f.meta.declaredId}\`)` : ''}` : '—';
+
+/** Who holds custom id `id`, if anyone (a path; its folder may be gone). */
+export async function idHolder(id: string): Promise<string | undefined> {
+  return (await db().selectFrom('plugin_ids').select('path').where('id', '=', id).executeTakeFirst())?.path;
+}
+
+/** Give plugin `path` the id `id` (null: back to the one it declares). */
+export async function setPluginId(path: string, id: string | null, by: string) {
+  if (id === null) return void (await db().deleteFrom('plugin_ids').where('path', '=', path).execute());
+  await db()
+    .insertInto('plugin_ids')
+    .values({ path, id, set_at: now(), set_by: by })
+    .onConflict((oc) => oc.column('path').doUpdateSet({ id, set_at: now(), set_by: by }))
+    .execute();
+}
+
+/** What's stored under a plugin id: settings, store entries, its config file, protection. */
+export async function dataUnder(id: string, configExists: boolean) {
+  const settings = await db().selectFrom('settings').select('guild_id').where('scope', '=', id).execute();
+  const kv = await db().selectFrom('kv').select(['guild_id', 'user_id']).where('namespace', '=', id).execute();
+  const distinct = (values: string[]) => new Set(values.filter((v) => v !== NONE)).size;
+  return {
+    settings: settings.length,
+    settingsGuilds: distinct(settings.map((r) => r.guild_id)),
+    entries: kv.length,
+    entryGuilds: distinct(kv.map((r) => r.guild_id)),
+    entryUsers: distinct(kv.map((r) => r.user_id)),
+    configFile: configExists,
+    protected: (await protectedIds()).has(id),
+  };
 }
 
 /**
@@ -149,7 +205,9 @@ export async function findPlugin(
   const all = folders ?? (await findPluginFolders());
   const exact = all.find((f) => f.path === query);
   if (exact) return exact;
-  const matches = all.filter((f) => f.id === query || f.path.split('/').pop() === query);
+  let matches = all.filter((f) => f.id === query || f.path.split('/').pop() === query);
+  // The id it declares, typed out of habit after root gave it another: if only one plugin declares it.
+  if (matches.length === 0) matches = all.filter((f) => f.meta?.declaredId === query);
   if (matches.length === 0) throw new Error(`no plugin ${code(query)} (see \`${prefix}${listCommand}\`)`);
   if (matches.length > 1) throw new Error(`${code(query)} matches ${matches.map((m) => code(m.path)).join(', ')}; use the path`);
   return matches[0]!;
@@ -466,11 +524,12 @@ export async function prepareRepos() {
 export type RepoStatus = RepoRow & { head: string | null; plugins: PluginFolder[] };
 
 export async function listRepos(): Promise<RepoStatus[]> {
+  const ids = await pluginIds();
   return Promise.all(
     (await repoRows()).map(async (r) => ({
       ...r,
       head: await git(repoDir(r.name), 'rev-parse', '--short', 'HEAD').catch(() => null),
-      plugins: await scanRepo(r.name, repoDir(r.name)),
+      plugins: withIds(await scanRepo(r.name, repoDir(r.name)), ids),
     })),
   );
 }
@@ -610,6 +669,7 @@ export async function previewUpdates(only?: string): Promise<{ pending: PendingU
   if (only && rows.length === 0) throw new Error(`no managed repo called ${code(only)}`);
   const pending: PendingUpdate[] = [];
   const failed: { name: string; error: string }[] = [];
+  const ids = await pluginIds();
   for (const r of rows) {
     try {
       const dir = repoDir(r.name);
@@ -625,8 +685,8 @@ export async function previewUpdates(only?: string): Promise<{ pending: PendingU
         count: Number(await git(dir, 'rev-list', '--count', range)),
         commits: (await git(dir, 'log', '--format=%h %s', '-n', '10', range)).split('\n').filter(Boolean),
         depsChanged: (await git(dir, 'diff', '--name-only', from, to, '--', '*package.json', '*package-lock.json')) !== '',
-        plugins: await pluginsAt(r.name, to),
-        before: await pluginsAt(r.name, from),
+        plugins: withIds(await pluginsAt(r.name, to), ids),
+        before: withIds(await pluginsAt(r.name, from), ids),
       });
     } catch (error) {
       failed.push({ name: r.name, error: (error as Error).message });

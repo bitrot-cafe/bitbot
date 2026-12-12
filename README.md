@@ -136,13 +136,14 @@ As bot root:
 |---|---|
 | `!root plugins list [loaded \| stopped \| failed \| available] [page]` | Every plugin by state: 🟢 loaded, ⚫ stopped, 🔴 failed (enabled but not loaded, and why), ⚪ available; 🛡️ marks protected ones. Pages of 10, turned with ⬅️/➡️ |
 | `!root plugins info <plugin>` | Details: version, API, settings, dependencies, commands |
-| `!root plugins enable <plugin>` | Opt a plugin in after ✅ (approving its dependencies), and load it **without a restart** |
+| `!root plugins enable <plugin> [--id <id>]` | Opt a plugin in after ✅ (approving its dependencies), and load it **without a restart**. `--id`: run it under another id than it declares (see custom ids below) |
 | `!root plugins disable <plugin> [--force]` | Opt it out after ✅ (its data is kept); a running one is stopped in place, no restart (see soft stop below) |
 | `!root plugins approve <plugin>` | Approve an enabled plugin's dependencies when it's waiting for that, and load it |
 | `!root plugins add <https-url> [branch\|tag] [--name folder]` | Clone a repo and list its plugins, after ✅. **Enables nothing**. Its folder is named `<host>-<owner>-<repo>` (below) unless `--name` gives one |
 | `!root plugins update [repo]` | Fetch, show the new commits (and changed dependencies), apply after ✅; restarts |
 | `!root plugins remove <repo> [--force]` | Delete a repo and disable its plugins (their data is kept), after ✅; running ones are stopped in place, no restart |
 | `!root plugins repos` | Managed repos, their commits and plugins |
+| `!root plugins id <plugin> [<id> \| --declared]` | Show or change the id it runs under; `--declared` goes back to its own. Lists what stays behind, asks twice, and restarts a running plugin under the new id (no bot restart) |
 | `!root plugins protect <plugin>` / `unprotect <plugin>` | Make starting, stopping and configuring it root-only (by its id: kept across disable, enable and re-adds) |
 
 `<plugin>` is a path (`gh-bitrotcafe-bitbotplugins/whoami`), the plugin's id (`whoami`) or its folder name.
@@ -160,6 +161,15 @@ A stopped plugin stays enabled and isn't loaded at startup; `disable` clears it.
 root's to start, stop and configure (`!admin config set`/`unset` on its settings); its own commands are
 unaffected (a plugin makes one root-only with `requiredRole: 'root'`, even inside an admin group). The crash guard always
 *disables* a plugin that keeps crashing the bot, so only root brings it back.
+
+**Custom ids.** A plugin's id names its settings, stored data, config file, `!help` entry, audit source and
+protection. Two plugins that declare the same id can't both be enabled, so root can run one under another:
+`!root plugins enable <plugin> --id <id>`, or `!root plugins id <plugin> <id>` later. The id stays with the
+plugin across disable, re-enable and repo re-adds; `--declared` goes back to its own. Changing it **moves
+nothing**: what's stored under the old id stays there (switching back brings it back), and under the new id
+the plugin reads whatever is already there, `config/<id>.yaml` included. Protection follows the plugin. The
+change prompt lists all of that, and what settings the plugin would lack, before asking twice. Two copies
+of the *same* plugin still clash on their command names.
 
 **Soft stop.** `stop`, `disable` and `remove` take a running plugin out without restarting the bot:
 1. Its commands and client event listeners are removed at once: nothing new reaches it.
@@ -255,7 +265,8 @@ A plugin is a folder with a `package.json` that has a `"bitbot"` object, and an 
   plugin works with. See "Plugin API versions" below.
 - `id` (required): lower case letters, digits, `-`. It names the plugin's settings, data and config file
   (`config/<id>.yaml`, secrets included), so keep it stable; a local dev copy and the published copy share
-  them (only one can be enabled). A different plugin with the same id, enabled later, gets them too.
+  them. A different plugin with the same id, enabled later, gets them too. Root can run a plugin under
+  another id (custom ids, below): name yours in messages with `bot.id`, never hard-coded.
 - `title`: display name (default: the id). `roles`: bot roles its commands use, so permissions.yaml can
   be checked for typos. `cooldown`: the default for its commands.
 - `config`: its settings, `{ key: { type, description, default?, required?, secret?, pattern?,

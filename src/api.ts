@@ -36,6 +36,7 @@ export function botApiFor(path: string, id: string, load: PluginLoad): BotAPI {
   const config = configFor(scope);
   return {
     apiVersion: API_VERSION,
+    id,
     config: { get: open(config.get) as BotAPI['config']['get'] },
     store: closing(createStore(scope), open),
     log: createLogger(path, 'plugin'),

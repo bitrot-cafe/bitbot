@@ -20,7 +20,7 @@ name: bitbot
 
 services:
   bot:
-    image: ghcr.io/bitrot-cafe/bitbot:0.6.5 # pin a release tag; bump to upgrade
+    image: ghcr.io/bitrot-cafe/bitbot:0.6.7 # pin a release tag; bump to upgrade
     env_file: .env
     environment:
       BITBOT_PLUGINS_DIR: /app/plugins

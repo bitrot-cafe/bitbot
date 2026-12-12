@@ -92,7 +92,8 @@ const list: Command = {
     const line = (emoji: string, path: string, extra = '') => {
       const f = folders.find((x) => x.path === path);
       const id = idOf(path);
-      const name = f?.title && f.title !== id ? `**${plain(f.title, 100)}** · \`${id}\`` : `**\`${id}\`**`;
+      const declares = f?.meta?.declaredId ? ` (declares \`${f.meta.declaredId}\`)` : '';
+      const name = f?.title && f.title !== id ? `**${plain(f.title, 100)}** · \`${id}\`${declares}` : `**\`${id}\`**${declares}`;
       return `${emoji} ${shield(path)}${name}${extra ? ` · ${extra}` : ''}`;
     };
 

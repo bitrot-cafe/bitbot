@@ -263,6 +263,12 @@ export type BotAPI = {
    */
   apiVersion: string;
   /**
+   * The id this plugin runs under: what its package.json declares, unless root gave it another
+   * (`!root plugins id`). Name it in messages ("`!admin config set ${bot.id} …`", "config/${bot.id}.yaml")
+   * rather than hard-coding the declared one.
+   */
+  id: string;
+  /**
    * This plugin's settings, declared in its package.json ("bitbot": { "config": { ... } }). Readable
    * anywhere, the factory included; read on use, since chat changes apply immediately.
    */

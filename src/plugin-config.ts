@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isMap, isScalar, parseDocument } from 'yaml';
 import { configDir } from './config.js';
@@ -19,6 +19,12 @@ import { configFileName, fits, parseFor, type SettingDef, type SettingValue, sto
  */
 
 const fileOf = (id: string) => join(configDir, `${id}.yaml`);
+/** Whether config/<id>.yaml exists. */
+export const configExists = (id: string) =>
+  access(fileOf(id)).then(
+    () => true,
+    () => false,
+  );
 const exampleOf = (id: string) => join(configDir, `${id}.example.yaml`);
 
 const entries = (meta: PluginMeta) => Object.entries(meta.config ?? {});
@@ -230,6 +236,25 @@ export type SettingsChange = {
  * don't. `missing` checks the new requirements against the values there are now: the config file, the
  * database (bot-wide), the new default. Setting names only: they're validated when package.json is read.
  */
+/** Whether a setting of `meta` would have a value under its id: its config file, the stored bot-wide value, its default. */
+async function valueCheck(meta: PluginMeta) {
+  const defs = meta.config ?? {};
+  const file = (await readConfigFile(meta)).values;
+  return (k: string) => {
+    const def = defs[k]!;
+    return file.has(k) || (!def.secret && fits(def, storedValue(meta.id, k))) || (def.default !== undefined && fits(def, def.default));
+  };
+}
+
+/** What `meta` (under its id) would lack to load: missingText's wording, '' if nothing. */
+export async function missingUnder(meta: PluginMeta, prefix = coreSettings.prefix()) {
+  const defs = meta.config ?? {};
+  const has = await valueCheck(meta);
+  const keys = Object.keys(defs).filter((k) => defs[k]!.required && !has(k));
+  const groups = (meta.requireOneOf ?? []).filter((g) => !g.some(has));
+  return missingText(meta, keys, groups, prefix, false);
+}
+
 export async function settingsChange(
   before: PluginMeta | undefined,
   after: PluginMeta,
@@ -244,11 +269,7 @@ export async function settingsChange(
   const known = new Set((before?.requireOneOf ?? []).map(groupKey));
   const groups = (after.requireOneOf ?? []).filter((g) => !known.has(groupKey(g)));
   if (!added.length && !removed.length && !required.length && !groups.length) return null;
-  const file = (await readConfigFile(after)).values;
-  const has = (k: string) => {
-    const def = now[k]!;
-    return file.has(k) || (!def.secret && fits(def, storedValue(after.id, k))) || (def.default !== undefined && fits(def, def.default));
-  };
+  const has = await valueCheck(after);
   return {
     added,
     removed,

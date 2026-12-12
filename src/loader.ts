@@ -188,7 +188,9 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
   if (deps.state === 'problem') return { reason: deps.problem };
   // Loaded earlier in this process (then stopped): the module in memory is what runs again. If its
   // package.json or lockfile changed since, that would be old code under new settings or dependencies.
-  const from = `${JSON.stringify(meta)}\n${deps.state === 'none' ? '' : deps.info.lockHash}`;
+  // What it declares: the id root gave it isn't part of it (changing that id starts it again, no restart).
+  const declared = { ...meta, id: meta.declaredId ?? meta.id, declaredId: undefined };
+  const from = `${JSON.stringify(declared)}\n${deps.state === 'none' ? '' : deps.info.lockHash}`;
   if (loadedFrom.has(path) && loadedFrom.get(path) !== from)
     return { reason: 'its package.json or dependencies changed since it was loaded; restart the bot to load the new version' };
   if (deps.state === 'approve' && folder.source === 'local' && autoApproveLocal()) {
@@ -277,7 +279,7 @@ async function prepare(folder: PluginFolder): Promise<Outcome> {
  * rather than letting it run on a value it didn't expect. Also used for a plugin stopped at startup, so its
  * settings can be changed before it's started.
  */
-async function declareSettings(meta: PluginMeta, path: string): Promise<{ problem?: string; unwritable: string | null }> {
+export async function declareSettings(meta: PluginMeta, path: string): Promise<{ problem?: string; unwritable: string | null }> {
   const plog = createLogger(path, 'plugin');
   const generated = await ensureConfigFile(meta);
   const unwritable = generated.unwritable;
